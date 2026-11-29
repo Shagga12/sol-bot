@@ -1,19 +1,20 @@
 import os, json, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from collections import deque
 from hmac import compare_digest
 from urllib.parse import urlsplit
 from uuid import uuid4
 import base64
 
-from cc_demo_ledger import PaperLedger
+from cc_demo_ledger import PaperLedger, PaperStateConflict
 
 LOCK=threading.RLock()
 STARTING_BALANCE = 1000.
-S=dict(running=False,symbol='SOLUSDT',leverage=3,price=None,position=None,balance=STARTING_BALANCE,trades=[],error='',history=[],pnl=0.)
+DEFAULT_STATE = dict(running=False, symbol='SOLUSDT', leverage=3, position=None, next_entry_at=0)
+S = dict(DEFAULT_STATE, price=None, balance=STARTING_BALANCE, trades=[], error='', history=[], pnl=None)
 ENTRY_INTERVAL_SECONDS=900
-MAX_CLOSE_QUOTE_AGE_SECONDS = 45
+MAX_QUOTE_AGE_SECONDS = 45
 ledger = None
+state_version = None
 pending_close = None
 
 
@@ -22,28 +23,60 @@ class PaperStorageError(Exception):
 
 
 def restore_ledger(store):
-    trades, realized_pnl = store.restore()
-    S.update(balance=STARTING_BALANCE + realized_pnl, trades=trades)
-    print(f'Paper trade ledger ready; restored {len(trades)} closed trades', flush=True)
+    global state_version, pending_close
+    version, state, trades, realized_pnl = store.restore()
+    state_version = version
+    pending_close = None
+    S.update(DEFAULT_STATE)
+    S.update(state, balance=STARTING_BALANCE + realized_pnl, trades=trades,
+             pnl=None, price=None, history=[])
+    S.pop('last_quote_at', None)
+    print(f'Paper trade ledger ready; restored {len(trades)} closed trades; '
+          f'bot {"running" if S["running"] else "stopped"}; '
+          f'open position {"yes" if S["position"] else "no"}', flush=True)
+
+
+def save_state(changes, closed_trade=None, version=None):
+    global state_version
+    state = {key: S.get(key, default) for key, default in DEFAULT_STATE.items()}
+    state.update(changes)
+    if ledger is not None:
+        version = version or uuid4()
+        try:
+            ledger.save(state_version, version, state, closed_trade)
+        except PaperStateConflict:
+            restore_ledger(ledger)
+            raise PaperStorageError('Bot state changed. Please try again.') from None
+        except Exception:
+            raise PaperStorageError('Could not save paper bot state. Please try again.') from None
+        state_version = version
+    S.update(state)
+
+
+def open_position(price, direction, leverage):
+    position = dict(entry=price, direction=direction, notional=10*leverage, peak=0.)
+    save_state(dict(position=position, leverage=leverage, next_entry_at=time.time()+ENTRY_INTERVAL_SECONDS))
+    S['pnl'] = 0.
+
+
+def has_fresh_quote():
+    return S['price'] is not None and time.monotonic() - S.get('last_quote_at', float('-inf')) <= MAX_QUOTE_AGE_SECONDS
 
 
 def close_position(price):
     global pending_close
     if pending_close is None:
-        realized_pnl = S['pnl']
-        trade = dict(S['position'], exit=price, pnl=round(realized_pnl, 4), symbol=S['symbol'])
+        position = S['position']
+        realized_pnl = position['direction']*(price/position['entry']-1)*position['notional']
+        trade = dict(position, exit=price, pnl=round(realized_pnl, 4), symbol=S['symbol'])
         pending_close = (uuid4(), trade, realized_pnl)
 
-    trade_id, trade, realized_pnl = pending_close
-    if ledger is not None:
-        try:
-            ledger.record(trade_id, trade, realized_pnl)
-        except Exception:
-            raise PaperStorageError('Could not save closed paper trade') from None
+    version, trade, realized_pnl = pending_close
+    save_state(dict(position=None), closed_trade=pending_close, version=version)
 
     S['balance'] += realized_pnl
     S['trades'].append(trade)
-    S.update(position=None, pnl=0.)
+    S['pnl'] = None
     pending_close = None
 
 
@@ -55,15 +88,16 @@ def tick(price):
     p=s['position']
     if p:
         d=p['direction']; move=d*(price/p['entry']-1)
-        p['peak']=max(p['peak'],move)
+        peak=max(p['peak'],move)
         s['pnl']=move*p['notional']
-        if pending_close is not None or move<=-.01 or move>=.04 or (p['peak']>=.01 and move<=p['peak']-.005):
+        if pending_close is not None or move<=-.01 or move>=.04 or (peak>=.01 and move<=peak-.005):
             close_position(price)
-    elif s['running'] and len(h)>=20 and s['balance']>=10 and time.monotonic()>=s.get('next_entry_at',0):
+        elif peak >= .01 and peak > p['peak']:
+            save_state(dict(position=dict(p, peak=peak)))
+    elif s['running'] and len(h)>=20 and s['balance']>=10 and time.time()>=s.get('next_entry_at',0):
         fast=sum(h[-5:])/5; slow=sum(h[-20:])/20
         if abs(fast/slow-1)>.001:
-            s['position']=dict(entry=price,direction=1 if fast>slow else -1,notional=10*s['leverage'],peak=0.)
-            s['next_entry_at']=time.monotonic()+ENTRY_INTERVAL_SECONDS
+            open_position(price, 1 if fast > slow else -1, s['leverage'])
 def worker():
     while True:
         with LOCK: symbol=S['symbol']
@@ -73,11 +107,11 @@ def worker():
             with LOCK:
                 if S['symbol']==symbol: tick(price); S['error']=''
         except PaperStorageError as e:
-            with LOCK: S['error']=str(e)+'; retrying'
+            with LOCK: S['error']=str(e)
         except Exception as e:
             with LOCK: S['error']='Demo market feed unavailable: '+type(e).__name__
         time.sleep(15)
-PAGE='''<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{background:#10151d;color:#e9edf4;font:16px system-ui;margin:24px}section{background:#1b2430;padding:20px;border-radius:12px;margin:12px 0}button,select,input{padding:12px;margin:5px;background:#263443;color:white;border:1px solid #526174;border-radius:6px}button{background:#087d55}button.stop{background:#a52e40}button:disabled{opacity:.55}pre{white-space:pre-wrap}canvas{width:100%;height:180px}</style><h1>Capital Connect</h1><p>BINANCE FUTURES • PAPER DEMO • NO REAL ORDERS</p><section><select id="pair"><option>SOLUSDT</option><option>BSBUSDT</option></select><label>Leverage <input id="lev" type="number" min="1" max="20" value="3"></label><button onclick="cmd('start')">Start</button><button class="stop" onclick="cmd('stop')">Stop</button><p>Pair and leverage apply when you press Start. Stop pauses new entries.</p><p>1% stop loss · 4% take profit · 0.5% trailing after 1% gain</p></section><section><h2 id="bot-status" role="status">Checking bot status…</h2><p id="entry-status"></p><h2 id="price"></h2><canvas id="chart" width="600" height="180"></canvas><p id="bal"></p><p id="pnl"></p><p id="err"></p></section><section><h3>Position and trade history</h3><button id="close-position" class="stop" onclick="cmd('close')" disabled>Close paper position</button><pre id="trades"></pre></section><script>
+PAGE='''<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{background:#10151d;color:#e9edf4;font:16px system-ui;margin:24px}section{background:#1b2430;padding:20px;border-radius:12px;margin:12px 0}button,select,input{padding:12px;margin:5px;background:#263443;color:white;border:1px solid #526174;border-radius:6px}button{background:#087d55}button.stop{background:#a52e40}button:disabled{opacity:.55}pre{white-space:pre-wrap}canvas{width:100%;height:180px}</style><h1>Capital Connect</h1><p>BINANCE FUTURES • PAPER DEMO • NO REAL ORDERS</p><section><select id="pair"><option>SOLUSDT</option><option>BSBUSDT</option></select><label>Leverage <input id="lev" type="number" min="1" max="20" value="3"></label><button onclick="cmd('start')">Start</button><button class="stop" onclick="cmd('stop')">Stop</button><p>Pair and leverage apply when you press Start. Stop pauses new entries.</p><p>1% stop loss · 4% take profit · 0.5% trailing after 1% gain</p></section><section><h2 id="bot-status" role="status">Checking bot status…</h2><p id="entry-status"></p><h2 id="price"></h2><canvas id="chart" width="600" height="180"></canvas><p id="bal"></p><p id="pnl"></p><p id="realized-pnl"></p><p id="err" role="alert"></p></section><section><h3>Position and trade history</h3><p id="position"></p><button id="open-long" onclick="cmd('long')" disabled>Open paper long</button><button id="open-short" class="stop" onclick="cmd('short')" disabled>Open paper short</button><button id="close-position" class="stop" onclick="cmd('close')" disabled>Close paper position</button><p id="manual-settings"></p><h4>Closed paper trades</h4><div id="trades"></div></section><script>
 const pair = document.getElementById('pair');
 const leverage = document.getElementById('lev');
 const botStatus = document.getElementById('bot-status');
@@ -87,6 +121,10 @@ const quote = document.getElementById('price');
 const balance = document.getElementById('bal');
 const openPnl = document.getElementById('pnl');
 const feedError = document.getElementById('err');
+const openButtons = [document.getElementById('open-long'), document.getElementById('open-short')];
+const position = document.getElementById('position');
+const manualSettings = document.getElementById('manual-settings');
+const realizedPnl = document.getElementById('realized-pnl');
 const tradeHistory = document.getElementById('trades');
 const chart = document.getElementById('chart');
 const controlButtons = [...document.querySelectorAll('button')];
@@ -94,6 +132,9 @@ let refreshVersion = 0;
 let pendingCommand = false;
 let controlError = '';
 let hasPosition = false;
+let canOpen = false;
+let canClose = false;
+let loadedSettings = false;
 
 async function cmd(action) {
     if (pendingCommand) return;
@@ -101,7 +142,7 @@ async function cmd(action) {
     refreshVersion++;
     controlError = '';
     controlButtons.forEach(button => button.disabled = true);
-    botStatus.textContent = {start: 'Starting…', stop: 'Stopping…', close: 'Closing paper position…'}[action];
+    botStatus.textContent = {start: 'Starting…', stop: 'Stopping…', close: 'Closing paper position…', long: 'Opening paper position…', short: 'Opening paper position…'}[action];
     try {
         const response = await fetch('/control', {
             method: 'POST',
@@ -118,7 +159,8 @@ async function cmd(action) {
     } finally {
         pendingCommand = false;
         controlButtons.forEach(button => button.disabled = false);
-        closeButton.disabled = !hasPosition;
+        closeButton.disabled = !canClose;
+        openButtons.forEach(button => button.disabled = !canOpen);
         await refresh();
     }
 }
@@ -133,22 +175,45 @@ async function refresh() {
         if (version !== refreshVersion) return;
         botStatus.textContent = state.running ? 'RUNNING' : 'STOPPED';
         hasPosition = Boolean(state.position);
-        closeButton.disabled = !hasPosition;
+        canOpen = !hasPosition && state.quote_fresh && state.balance >= 10;
+        canClose = hasPosition && state.quote_fresh;
+        closeButton.disabled = !canClose;
+        openButtons.forEach(button => button.disabled = !canOpen);
+        if (!loadedSettings) {
+            pair.value = state.symbol;
+            leverage.value = state.leverage;
+            loadedSettings = true;
+        }
         entryStatus.textContent = hasPosition ? 'Paper position open.'
             : state.running && state.history.length < 20 ? 'Collecting demo prices before checking for an entry.'
             : state.running ? 'Waiting for an entry signal or the next eligible entry.' : '';
         quote.textContent = state.symbol + ' ' + (state.price ?? 'Waiting for price');
         balance.textContent = 'Demo balance: ' + state.balance.toFixed(2) + ' USDT';
-        openPnl.textContent = 'Open P&L: ' + state.pnl.toFixed(4);
+        openPnl.textContent = 'Open P&L: ' + (state.pnl === null ? '—' : state.pnl.toFixed(4) + ' USDT');
+        realizedPnl.textContent = 'Realized P&L: ' + state.realized_pnl.toFixed(4) + ' USDT';
         openPnl.style.color = state.pnl < 0 ? '#ff6474' : '#43d99b';
         feedError.textContent = [controlError, state.error].filter(Boolean).join(' ');
-        tradeHistory.textContent = JSON.stringify({position: state.position, trades: state.trades.slice(-10)}, null, 2);
+        position.textContent = hasPosition
+            ? (state.position.direction === 1 ? 'Long' : 'Short') + ' ' + state.symbol + ' at ' + state.position.entry
+            : 'No open paper position.';
+        manualSettings.textContent = 'Manual trades use the active settings (' + state.symbol + ', ' + state.leverage + '×).';
+        tradeHistory.replaceChildren();
+        if (!state.trades.length) tradeHistory.textContent = 'No closed paper trades yet.';
+        for (const trade of state.trades.slice(-10).reverse()) {
+            const row = document.createElement('p');
+            const side = trade.direction === 1 ? 'Long' : 'Short';
+            row.textContent = side + ' ' + trade.symbol + ' · ' + trade.entry + ' → ' + trade.exit
+                + ' · P&L ' + trade.pnl.toFixed(4) + ' USDT';
+            tradeHistory.append(row);
+        }
         drawChart(state.history);
     } catch {
         if (version !== refreshVersion) return;
         botStatus.textContent = 'Bot status unavailable';
         entryStatus.textContent = '';
-        hasPosition = false;
+        canOpen = false;
+        canClose = false;
+        openButtons.forEach(button => button.disabled = true);
         closeButton.disabled = true;
         feedError.textContent = [controlError, 'Dashboard connection unavailable.'].filter(Boolean).join(' ');
     }
@@ -189,38 +254,52 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/health': return self.reply('{"demo":true}')
         if not self.auth(): return
         if path=='/state':
-            with LOCK: return self.reply(json.dumps(S))
+            with LOCK:
+                state = dict(S, quote_fresh=has_fresh_quote(), realized_pnl=S['balance']-STARTING_BALANCE)
+                if not state['quote_fresh']:
+                    state['pnl'] = None
+                return self.reply(json.dumps(state))
         if path=='/': return self.reply(PAGE,'text/html; charset=utf-8')
         self.reply('Not found','text/plain',404)
     def do_POST(self):
         if not self.auth(): return
         if self.path!='/control': return self.reply('Not found','text/plain',404)
+        if self.headers.get_content_type() != 'application/json':
+            return self.reply('Expected a JSON control request', 'text/plain', 415)
         try:
             n=int(self.headers.get('Content-Length','0'))
             if not 0<n<4096: raise ValueError()
             a=json.loads(self.rfile.read(n))
             with LOCK:
-                if a['action']=='stop': S['running']=False
+                if a['action']=='stop': save_state(dict(running=False))
                 elif a['action']=='start':
                     symbol=a['symbol']; lev=int(a['leverage'])
                     if symbol not in ('SOLUSDT','BSBUSDT') or not 1<=lev<=20: raise ValueError()
                     if S['position'] and (symbol!=S['symbol'] or lev!=S['leverage']): return self.reply('Wait for open position to close','text/plain',409)
-                    if symbol!=S['symbol']:
+                    previous_symbol = S['symbol']
+                    save_state(dict(symbol=symbol, leverage=lev, running=True))
+                    if symbol!=previous_symbol:
                         S['history']=[];S['price']=None
                         S.pop('last_quote_at', None)
-                    S.update(symbol=symbol,leverage=lev,running=True)
+                elif a['action'] in ('long', 'short'):
+                    if S['position']:
+                        return self.reply('Close the existing paper position first', 'text/plain', 409)
+                    if not has_fresh_quote():
+                        return self.reply('Waiting for a fresh demo price', 'text/plain', 409)
+                    if S['balance'] < 10:
+                        return self.reply('Insufficient paper balance', 'text/plain', 409)
+                    open_position(S['price'], 1 if a['action'] == 'long' else -1, S['leverage'])
                 elif a['action'] == 'close':
                     if not S['position']:
                         return self.reply('No open paper position', 'text/plain', 409)
-                    quote_age = time.monotonic() - S.get('last_quote_at', float('-inf'))
-                    if pending_close is None and quote_age > MAX_CLOSE_QUOTE_AGE_SECONDS:
+                    if pending_close is None and not has_fresh_quote():
                         return self.reply('Waiting for a fresh demo price', 'text/plain', 409)
                     close_position(S['price'])
                 else: raise ValueError()
             self.reply('{"ok":true}')
-        except PaperStorageError:
-            self.reply('Could not save closed paper trade. The bot will retry.', 'text/plain', 503)
-        except Exception: self.reply('Invalid request','text/plain',400)
+        except PaperStorageError as error:
+            self.reply(str(error), 'text/plain', 503)
+        except (KeyError, TypeError, ValueError): self.reply('Invalid request','text/plain',400)
 def verify_feeds():
     for symbol in ('BSBUSDT','SOLUSDT'):
         try:

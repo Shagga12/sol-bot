@@ -8,6 +8,8 @@ class DemoTests(unittest.TestCase):
  def setUp(self):
   m.pending_close=None
   self.addCleanup(setattr,m,'pending_close',None)
+  m.state_version=None
+  self.addCleanup(setattr,m,'state_version',None)
   m.S.pop('next_entry_at',None)
   m.S.pop('last_quote_at',None)
   m.S.update(running=False,symbol='SOLUSDT',leverage=3,price=None,position=None,balance=1000.,trades=[],error='',history=[],pnl=0.)
@@ -30,7 +32,7 @@ class DemoTests(unittest.TestCase):
   self.assertIsNotNone(m.S['position'])
  def test_entry_cooldown(self):
   m.S['running']=True
-  with patch.object(m.time,'monotonic',return_value=1000) as clock:
+  with patch.object(m.time,'time',return_value=1000) as clock:
    for p in range(100,120):m.tick(p)
    self.assertIsNotNone(m.S['position'])
    self.assertEqual(m.S['next_entry_at'],1900)
@@ -48,16 +50,16 @@ class DemoTests(unittest.TestCase):
   self.position()
   with patch.object(m,'ledger',store):
    m.tick(105)
-  _,trade,pnl=store.record.call_args.args
+  _,version,state,(_,trade,pnl)=store.save.call_args.args
   closed_balance=m.S['balance']
   m.S.update(balance=1000.,trades=[])
-  store.restore.return_value=([trade],pnl)
+  store.restore.return_value=(version,state,[trade],pnl)
   m.restore_ledger(store)
   self.assertEqual(m.S['trades'],[trade])
   self.assertEqual(m.S['balance'],closed_balance)
  def test_failed_close_retries_with_same_trade_id_and_exit_price(self):
   store=Mock()
-  store.record.side_effect=[OSError,None]
+  store.save.side_effect=[OSError,None]
   self.position()
   with patch.object(m,'ledger',store):
    with self.assertRaises(m.PaperStorageError):
@@ -65,7 +67,7 @@ class DemoTests(unittest.TestCase):
    self.assertEqual(m.S['trades'],[])
    self.assertEqual(m.S['balance'],1000.)
    m.tick(100)
-  self.assertEqual(store.record.call_args_list[0],store.record.call_args_list[1])
+  self.assertEqual(store.save.call_args_list[0],store.save.call_args_list[1])
   self.assertEqual(m.S['trades'][0]['exit'],105)
   self.assertIsNone(m.S['position'])
  def test_dashboard_close_saves_trade_after_stop(self):
@@ -95,15 +97,49 @@ class DemoTests(unittest.TestCase):
      self.assertEqual(command('stop')[0],200)
      with patch.object(m.time,'monotonic',return_value=m.S['last_quote_at']+46):
       self.assertEqual(command('close')[0],409)
-     store.record.assert_not_called()
+     self.assertIsNone(store.save.call_args.args[-1])
      self.assertEqual(command('close')[0],200)
      self.assertEqual(command('close')[0],409)
      self.assertFalse(m.S['running'])
      self.assertIsNone(m.S['position'])
      self.assertEqual(m.S['trades'][0]['exit'],119.5)
      self.assertGreater(m.S['balance'],1000.)
-     store.record.assert_called_once()
+     self.assertEqual(sum(call.args[-1] is not None for call in store.save.call_args_list),1)
+     self.assertEqual(command('short')[0],200)
+     self.assertEqual(m.S['position']['direction'],-1)
+     self.assertEqual(command('long')[0],409)
+     m.tick(119.)
+     self.assertEqual(command('close')[0],200)
+     self.assertGreater(m.S['trades'][-1]['pnl'],0)
    finally:
     server.shutdown()
     thread.join()
+
+ def test_restores_running_open_position_and_trailing_peak(self):
+  store=Mock()
+  m.S.update(running=True,symbol='BSBUSDT',leverage=4)
+  with patch.object(m,'ledger',store):
+   m.open_position(100.,1,4)
+   m.tick(102)
+  _,version,state,_=store.save.call_args.args
+  m.S.update(m.DEFAULT_STATE)
+  store.restore.return_value=(version,state,[],0.)
+  m.restore_ledger(store)
+  self.assertTrue(m.S['running'])
+  self.assertEqual(m.S['symbol'],'BSBUSDT')
+  self.assertEqual(m.S['leverage'],4)
+  self.assertAlmostEqual(m.S['position']['peak'],.02)
+  self.assertIsNone(m.S['price'])
+  self.assertIsNone(m.S['pnl'])
+  m.tick(101.4)
+  self.assertIsNone(m.S['position'])
+  self.assertEqual(len(m.S['trades']),1)
+
+ def test_conflicting_control_reloads_durable_state(self):
+  store=Mock()
+  store.save.side_effect=m.PaperStateConflict
+  store.restore.return_value=(None,dict(running=False),[],0.)
+  with patch.object(m,'ledger',store), self.assertRaises(m.PaperStorageError):
+   m.save_state(dict(running=True))
+  self.assertFalse(m.S['running'])
 if __name__=='__main__':unittest.main()
