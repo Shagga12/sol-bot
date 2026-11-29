@@ -78,6 +78,35 @@ def range_reversion(history):
     return 0
 
 
+def selective_reversion(history):
+    if len(history) < HOURLY_BREAKOUT_WARMUP:
+        return 0
+    prior = history[:-1]
+    center = sum(prior) / 960
+    recent_center = sum(prior[-240:]) / 240
+    if abs(recent_center / center - 1) > .003:
+        return 0
+    threshold = .0125
+    price = history[-1]
+    if prior[-1] <= center * (1 - threshold) < price:
+        return 1
+    if prior[-1] >= center * (1 + threshold) > price:
+        return -1
+    return 0
+
+def trend_pullback(history):
+    if len(history) < HOURLY_BREAKOUT_WARMUP:
+        return 0
+    prior = history[:-1]
+    fast = sum(prior[-120:]) / 120
+    slow = sum(prior) / 960
+    if fast >= slow * 1.008 and prior[-1] <= fast < history[-1]:
+        return 1
+    if fast <= slow * .992 and prior[-1] >= fast > history[-1]:
+        return -1
+    return 0
+
+
 def sampled_quotes(data, symbol, start, end):
     day = start
     while day < end:
@@ -168,7 +197,10 @@ def main():
     args = parser.parse_args()
     if not args.start < args.split < args.end:
         parser.error('dates must be in increasing order')
-    signals = (current_signal, breakout_signal, hourly_breakout, range_reversion)
+    signals = (
+        current_signal, breakout_signal, hourly_breakout, range_reversion,
+        selective_reversion, trend_pullback,
+    )
     print('symbol,from_utc,to_utc_exclusive,strategy,trades,gross_usdt,net_usdt,closed_trade_drawdown_usdt')
     for symbol in ('SOLUSDT', 'BSBUSDT'):
         funding = json.loads((args.data_dir / f'{symbol}-funding.json').read_text())
