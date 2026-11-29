@@ -152,7 +152,7 @@ def costs(direction, entry, exit_price, opened, closed, funding, timestamps):
     return gross, gross - fees - slippage - funding_cost
 
 
-def replay(data, symbol, start, end, signal, funding):
+def replay(data, symbol, start, end, signal, funding, loss_cooldown_minutes=0):
     timestamps = [int(record['fundingTime']) for record in funding]
     samples = deque(maxlen=HOURLY_BREAKOUT_WARMUP)
     position = None
@@ -168,6 +168,10 @@ def replay(data, symbol, start, end, signal, funding):
             if not (move <= -.01 or move >= .04 or (peak >= .01 and move <= peak - .005)):
                 continue
             gross, net = costs(direction, entry, price, opened, timestamp, funding, timestamps)
+            if loss_cooldown_minutes:
+                _, net_before_funding = costs(direction, entry, price, opened, timestamp, [], [])
+                if net_before_funding < 0:
+                    next_entry = max(next_entry, timestamp + loss_cooldown_minutes * 60_000)
             gross_total += gross
             net_total += net
             peak_balance = max(peak_balance, net_total)
@@ -194,7 +198,11 @@ def main():
     parser.add_argument('start', type=date.fromisoformat)
     parser.add_argument('split', type=date.fromisoformat)
     parser.add_argument('end', type=date.fromisoformat, help='exclusive end date')
+    parser.add_argument('--loss-cooldown-minutes', type=int, default=0,
+                        help='pause entries after a loss measured before funding')
     args = parser.parse_args()
+    if args.loss_cooldown_minutes < 0:
+        parser.error('the loss cooldown must be non-negative')
     if not args.start < args.split < args.end:
         parser.error('dates must be in increasing order')
     signals = (
@@ -207,7 +215,8 @@ def main():
         funding = sorted(funding, key=lambda record: int(record['fundingTime']))
         for start, end in ((args.start, args.split), (args.split, args.end)):
             for signal in signals:
-                metrics = replay(args.data_dir, symbol, start, end, signal, funding)
+                metrics = replay(args.data_dir, symbol, start, end, signal, funding,
+                                 args.loss_cooldown_minutes)
                 print(symbol, start, end, signal.__name__, *metrics, sep=',', flush=True)
 
 
