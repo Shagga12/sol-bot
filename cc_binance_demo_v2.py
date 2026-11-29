@@ -1,3 +1,4 @@
+import math
 import os, json, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from hmac import compare_digest
@@ -13,6 +14,8 @@ DEFAULT_STATE = dict(running=False, symbol='SOLUSDT', leverage=3, position=None,
 S = dict(DEFAULT_STATE, price=None, balance=STARTING_BALANCE, trades=[], error='', history=[], pnl=None)
 ENTRY_INTERVAL_SECONDS=900
 MAX_QUOTE_AGE_SECONDS = 45
+SIGNAL_SAMPLE_COUNT = 20
+SIGNAL_THRESHOLD = .001
 ledger = None
 state_version = None
 pending_close = None
@@ -53,14 +56,38 @@ def save_state(changes, closed_trade=None, version=None):
     S.update(state)
 
 
-def open_position(price, direction, leverage):
-    position = dict(entry=price, direction=direction, notional=10*leverage, peak=0.)
+def open_position(price, direction, leverage, *, source='manual'):
+    position = dict(entry=price, direction=direction, notional=10*leverage, peak=0., source=source)
     save_state(dict(position=position, leverage=leverage, next_entry_at=time.time()+ENTRY_INTERVAL_SECONDS))
     S['pnl'] = 0.
 
 
 def has_fresh_quote():
     return S['price'] is not None and time.monotonic() - S.get('last_quote_at', float('-inf')) <= MAX_QUOTE_AGE_SECONDS
+
+
+def automatic_entry_status(now):
+    if S['position']:
+        return {'phase': 'position_open'}
+    if not S['running']:
+        return {'phase': 'stopped'}
+    if not has_fresh_quote():
+        return {'phase': 'waiting_for_price'}
+    if S['balance'] < 10:
+        return {'phase': 'insufficient_balance'}
+    history = S['history']
+    if len(history) < SIGNAL_SAMPLE_COUNT:
+        return {'phase': 'warming_up', 'samples': len(history), 'required': SIGNAL_SAMPLE_COUNT}
+    seconds_remaining = math.ceil(S.get('next_entry_at', 0) - now)
+    if seconds_remaining > 0:
+        return {'phase': 'cooldown', 'seconds_remaining': seconds_remaining}
+    fast = sum(history[-5:]) / 5
+    slow = sum(history[-SIGNAL_SAMPLE_COUNT:]) / SIGNAL_SAMPLE_COUNT
+    spread = fast / slow - 1
+    if abs(spread) <= SIGNAL_THRESHOLD:
+        return {'phase': 'waiting_for_signal', 'spread_pct': spread * 100,
+                'threshold_pct': SIGNAL_THRESHOLD * 100}
+    return {'phase': 'signal_ready', 'direction': 1 if spread > 0 else -1}
 
 
 def close_position(price):
@@ -94,10 +121,12 @@ def tick(price):
             close_position(price)
         elif peak >= .01 and peak > p['peak']:
             save_state(dict(position=dict(p, peak=peak)))
-    elif s['running'] and len(h)>=20 and s['balance']>=10 and time.time()>=s.get('next_entry_at',0):
-        fast=sum(h[-5:])/5; slow=sum(h[-20:])/20
-        if abs(fast/slow-1)>.001:
-            open_position(price, 1 if fast > slow else -1, s['leverage'])
+    elif s['running']:
+        status = automatic_entry_status(time.time())
+        if status['phase'] == 'signal_ready':
+            open_position(price, status['direction'], s['leverage'], source='automatic')
+            side = 'long' if status['direction'] == 1 else 'short'
+            print(f'Automatic paper entry: {s["symbol"]} {side} at {price}', flush=True)
 def worker():
     while True:
         with LOCK: symbol=S['symbol']
@@ -165,6 +194,31 @@ async function cmd(action) {
     }
 }
 
+function describeEntry(entry) {
+    switch (entry.phase) {
+        case 'position_open': return 'Paper position open.';
+        case 'waiting_for_price': return 'Waiting for a fresh demo price.';
+        case 'insufficient_balance': return 'Paper balance is below the 10 USDT needed for an entry.';
+        case 'warming_up': return 'Collecting prices (' + entry.samples + '/' + entry.required + ') before checking for a signal.';
+        case 'cooldown': {
+            const minutes = Math.floor(entry.seconds_remaining / 60);
+            const seconds = String(entry.seconds_remaining % 60).padStart(2, '0');
+            return 'Next entry eligible in ' + minutes + ':' + seconds + '.';
+        }
+        case 'waiting_for_signal':
+            return 'Waiting for a signal. Moving-average gap: ' + Math.abs(entry.spread_pct).toFixed(3)
+                + '%. Entry requires more than ' + entry.threshold_pct.toFixed(3) + '%.';
+        case 'signal_ready': return 'Entry signal detected. Checking at the next price update.';
+        default: return '';
+    }
+}
+
+function describeSource(source) {
+    if (source === 'automatic') return ' · Automatic';
+    if (source === 'manual') return ' · Manual';
+    return '';
+}
+
 async function refresh() {
     if (pendingCommand) return;
     const version = ++refreshVersion;
@@ -184,9 +238,7 @@ async function refresh() {
             leverage.value = state.leverage;
             loadedSettings = true;
         }
-        entryStatus.textContent = hasPosition ? 'Paper position open.'
-            : state.running && state.history.length < 20 ? 'Collecting demo prices before checking for an entry.'
-            : state.running ? 'Waiting for an entry signal or the next eligible entry.' : '';
+        entryStatus.textContent = describeEntry(state.automatic_entry);
         quote.textContent = state.symbol + ' ' + (state.price ?? 'Waiting for price');
         balance.textContent = 'Demo balance: ' + state.balance.toFixed(2) + ' USDT';
         openPnl.textContent = 'Open P&L: ' + (state.pnl === null ? '—' : state.pnl.toFixed(4) + ' USDT');
@@ -194,7 +246,7 @@ async function refresh() {
         openPnl.style.color = state.pnl < 0 ? '#ff6474' : '#43d99b';
         feedError.textContent = [controlError, state.error].filter(Boolean).join(' ');
         position.textContent = hasPosition
-            ? (state.position.direction === 1 ? 'Long' : 'Short') + ' ' + state.symbol + ' at ' + state.position.entry
+            ? (state.position.direction === 1 ? 'Long' : 'Short') + ' ' + state.symbol + ' at ' + state.position.entry + describeSource(state.position.source)
             : 'No open paper position.';
         manualSettings.textContent = 'Manual trades use the active settings (' + state.symbol + ', ' + state.leverage + '×).';
         tradeHistory.replaceChildren();
@@ -203,7 +255,7 @@ async function refresh() {
             const row = document.createElement('p');
             const side = trade.direction === 1 ? 'Long' : 'Short';
             row.textContent = side + ' ' + trade.symbol + ' · ' + trade.entry + ' → ' + trade.exit
-                + ' · P&L ' + trade.pnl.toFixed(4) + ' USDT';
+                + ' · P&L ' + trade.pnl.toFixed(4) + ' USDT' + describeSource(trade.source);
             tradeHistory.append(row);
         }
         drawChart(state.history);
@@ -255,7 +307,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self.auth(): return
         if path=='/state':
             with LOCK:
-                state = dict(S, quote_fresh=has_fresh_quote(), realized_pnl=S['balance']-STARTING_BALANCE)
+                state = dict(S, quote_fresh=has_fresh_quote(), realized_pnl=S['balance']-STARTING_BALANCE,
+                             automatic_entry=automatic_entry_status(time.time()))
                 if not state['quote_fresh']:
                     state['pnl'] = None
                 return self.reply(json.dumps(state))
