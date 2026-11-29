@@ -38,11 +38,12 @@ class DemoTests(unittest.TestCase):
    self.assertEqual(m.S['next_entry_at'],1900)
    m.tick(110)
    self.assertIsNone(m.S['position'])
-   clock.return_value=1899
+   self.assertEqual(m.S['next_entry_at'],4600)
+   clock.return_value=4599
    m.S['history']=list(range(100,120))
    m.tick(120)
    self.assertIsNone(m.S['position'])
-   clock.return_value=1900
+   clock.return_value=4600
    m.tick(121)
    self.assertIsNotNone(m.S['position'])
  def test_trade_is_restored_with_realized_balance(self):
