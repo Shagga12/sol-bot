@@ -13,6 +13,7 @@ STARTING_BALANCE = 1000.
 DEFAULT_STATE = dict(running=False, symbol='SOLUSDT', leverage=3, position=None, next_entry_at=0)
 S = dict(DEFAULT_STATE, price=None, balance=STARTING_BALANCE, trades=[], error='', history=[], pnl=None)
 ENTRY_INTERVAL_SECONDS=900
+LOSS_COOLDOWN_SECONDS = 3600
 MAX_QUOTE_AGE_SECONDS = 45
 SIGNAL_SAMPLE_COUNT = 20
 SIGNAL_THRESHOLD = .001
@@ -60,7 +61,8 @@ def save_state(changes, closed_trade=None, version=None):
 
 def open_position(price, direction, leverage, *, source='manual'):
     position = dict(entry=price, direction=direction, notional=10*leverage, peak=0., source=source)
-    save_state(dict(position=position, leverage=leverage, next_entry_at=time.time()+ENTRY_INTERVAL_SECONDS))
+    next_entry_at = max(S['next_entry_at'], time.time() + ENTRY_INTERVAL_SECONDS)
+    save_state(dict(position=position, leverage=leverage, next_entry_at=next_entry_at))
     _, costs = paper_pnl(position, price)
     S['pnl'] = -costs
 
@@ -112,11 +114,14 @@ def close_position(price):
         gross_pnl, costs = paper_pnl(position, price)
         realized_pnl = gross_pnl - costs
         trade = dict(position, exit=price, pnl=round(realized_pnl, 4), symbol=S['symbol'],
-                     gross_pnl=round(gross_pnl, 4), estimated_costs=round(costs, 4))
+                     gross_pnl=round(gross_pnl, 4), estimated_costs=round(costs, 4), closed_at=time.time())
         pending_close = (uuid4(), trade, realized_pnl)
 
     version, trade, realized_pnl = pending_close
-    save_state(dict(position=None), closed_trade=pending_close, version=version)
+    changes = dict(position=None)
+    if realized_pnl < 0:
+        changes['next_entry_at'] = max(S['next_entry_at'], trade['closed_at'] + LOSS_COOLDOWN_SECONDS)
+    save_state(changes, closed_trade=pending_close, version=version)
 
     S['balance'] += realized_pnl
     S['trades'].append(trade)
@@ -158,7 +163,7 @@ def worker():
         except Exception as e:
             with LOCK: S['error']='Demo market feed unavailable: '+type(e).__name__
         time.sleep(15)
-PAGE='''<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{background:#10151d;color:#e9edf4;font:16px system-ui;margin:24px}section{background:#1b2430;padding:20px;border-radius:12px;margin:12px 0}button,select,input{padding:12px;margin:5px;background:#263443;color:white;border:1px solid #526174;border-radius:6px}button{background:#087d55}button.stop{background:#a52e40}button:disabled{opacity:.55}pre{white-space:pre-wrap}canvas{width:100%;height:180px}</style><h1>Capital Connect</h1><p>BINANCE FUTURES • PAPER DEMO • NO REAL ORDERS</p><section><select id="pair"><option>SOLUSDT</option><option>BSBUSDT</option></select><label>Leverage <input id="lev" type="number" min="1" max="20" value="3"></label><button onclick="cmd('start')">Start</button><button class="stop" onclick="cmd('stop')">Stop</button><p>Pair and leverage apply when you press Start. Stop pauses new entries.</p><p>1% stop loss · 4% take profit · 0.5% trailing after 1% gain</p></section><section><h2 id="bot-status" role="status">Checking bot status…</h2><p id="entry-status"></p><h2 id="price"></h2><canvas id="chart" width="600" height="180"></canvas><p id="bal"></p><p id="pnl"></p><p id="realized-pnl"></p><p>Paper estimates use 0.05% fees and 0.02% slippage per side. Futures funding is excluded.</p><p id="err" role="alert"></p></section><section><h3>Position and trade history</h3><p id="position"></p><button id="open-long" onclick="cmd('long')" disabled>Open paper long</button><button id="open-short" class="stop" onclick="cmd('short')" disabled>Open paper short</button><button id="close-position" class="stop" onclick="cmd('close')" disabled>Close paper position</button><p id="manual-settings"></p><h4>Closed paper trades</h4><div id="trades"></div></section><script>
+PAGE='''<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{background:#10151d;color:#e9edf4;font:16px system-ui;margin:24px}section{background:#1b2430;padding:20px;border-radius:12px;margin:12px 0}button,select,input{padding:12px;margin:5px;background:#263443;color:white;border:1px solid #526174;border-radius:6px}button{background:#087d55}button.stop{background:#a52e40}button:disabled{opacity:.55}pre{white-space:pre-wrap}canvas{width:100%;height:180px}</style><h1>Capital Connect</h1><p>BINANCE FUTURES • PAPER DEMO • NO REAL ORDERS</p><section><select id="pair"><option>SOLUSDT</option><option>BSBUSDT</option></select><label>Leverage <input id="lev" type="number" min="1" max="20" value="3"></label><button onclick="cmd('start')">Start</button><button class="stop" onclick="cmd('stop')">Stop</button><p>Pair and leverage apply when you press Start. Stop pauses new entries.</p><p>1% stop loss · 4% take profit · 0.5% trailing after 1% gain</p></section><section><h2 id="bot-status" role="status">Checking bot status…</h2><p id="entry-status"></p><p>Automatic entries pause for one hour after a paper loss.</p><h2 id="price"></h2><canvas id="chart" width="600" height="180"></canvas><p id="bal"></p><p id="pnl"></p><p id="realized-pnl"></p><p>Paper estimates use 0.05% fees and 0.02% slippage per side. Futures funding is excluded.</p><p id="err" role="alert"></p></section><section><h3>Position and trade history</h3><p id="position"></p><button id="open-long" onclick="cmd('long')" disabled>Open paper long</button><button id="open-short" class="stop" onclick="cmd('short')" disabled>Open paper short</button><button id="close-position" class="stop" onclick="cmd('close')" disabled>Close paper position</button><p id="manual-settings"></p><h4>Closed paper trades</h4><div id="trades"></div></section><script>
 const pair = document.getElementById('pair');
 const leverage = document.getElementById('lev');
 const botStatus = document.getElementById('bot-status');
@@ -221,7 +226,7 @@ function describeEntry(entry) {
         case 'cooldown': {
             const minutes = Math.floor(entry.seconds_remaining / 60);
             const seconds = String(entry.seconds_remaining % 60).padStart(2, '0');
-            return 'Next entry eligible in ' + minutes + ':' + seconds + '.';
+            return 'Next automatic entry eligible in ' + minutes + ':' + seconds + '.';
         }
         case 'waiting_for_signal':
             return 'Waiting for a signal. Moving-average gap: ' + Math.abs(entry.spread_pct).toFixed(3)
