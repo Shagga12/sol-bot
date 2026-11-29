@@ -16,6 +16,8 @@ ENTRY_INTERVAL_SECONDS=900
 MAX_QUOTE_AGE_SECONDS = 45
 SIGNAL_SAMPLE_COUNT = 20
 SIGNAL_THRESHOLD = .001
+ESTIMATED_FEE_RATE = .0005
+ESTIMATED_SLIPPAGE_RATE = .0002
 ledger = None
 state_version = None
 pending_close = None
@@ -59,7 +61,8 @@ def save_state(changes, closed_trade=None, version=None):
 def open_position(price, direction, leverage, *, source='manual'):
     position = dict(entry=price, direction=direction, notional=10*leverage, peak=0., source=source)
     save_state(dict(position=position, leverage=leverage, next_entry_at=time.time()+ENTRY_INTERVAL_SECONDS))
-    S['pnl'] = 0.
+    _, costs = paper_pnl(position, price)
+    S['pnl'] = -costs
 
 
 def has_fresh_quote():
@@ -90,12 +93,26 @@ def automatic_entry_status(now):
     return {'phase': 'signal_ready', 'direction': 1 if spread > 0 else -1}
 
 
+def paper_pnl(position, price):
+    entry = position['entry']
+    direction = position['direction']
+    quantity = position['notional'] / entry
+    gross_pnl = direction * quantity * (price - entry)
+    entry_fill = entry * (1 + direction * ESTIMATED_SLIPPAGE_RATE)
+    exit_fill = price * (1 - direction * ESTIMATED_SLIPPAGE_RATE)
+    fees = quantity * ESTIMATED_FEE_RATE * (entry_fill + exit_fill)
+    slippage = quantity * ESTIMATED_SLIPPAGE_RATE * (entry + price)
+    return gross_pnl, fees + slippage
+
+
 def close_position(price):
     global pending_close
     if pending_close is None:
         position = S['position']
-        realized_pnl = position['direction']*(price/position['entry']-1)*position['notional']
-        trade = dict(position, exit=price, pnl=round(realized_pnl, 4), symbol=S['symbol'])
+        gross_pnl, costs = paper_pnl(position, price)
+        realized_pnl = gross_pnl - costs
+        trade = dict(position, exit=price, pnl=round(realized_pnl, 4), symbol=S['symbol'],
+                     gross_pnl=round(gross_pnl, 4), estimated_costs=round(costs, 4))
         pending_close = (uuid4(), trade, realized_pnl)
 
     version, trade, realized_pnl = pending_close
@@ -116,7 +133,8 @@ def tick(price):
     if p:
         d=p['direction']; move=d*(price/p['entry']-1)
         peak=max(p['peak'],move)
-        s['pnl']=move*p['notional']
+        gross_pnl, costs = paper_pnl(p, price)
+        s['pnl'] = gross_pnl - costs
         if pending_close is not None or move<=-.01 or move>=.04 or (peak>=.01 and move<=peak-.005):
             close_position(price)
         elif peak >= .01 and peak > p['peak']:
@@ -140,7 +158,7 @@ def worker():
         except Exception as e:
             with LOCK: S['error']='Demo market feed unavailable: '+type(e).__name__
         time.sleep(15)
-PAGE='''<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{background:#10151d;color:#e9edf4;font:16px system-ui;margin:24px}section{background:#1b2430;padding:20px;border-radius:12px;margin:12px 0}button,select,input{padding:12px;margin:5px;background:#263443;color:white;border:1px solid #526174;border-radius:6px}button{background:#087d55}button.stop{background:#a52e40}button:disabled{opacity:.55}pre{white-space:pre-wrap}canvas{width:100%;height:180px}</style><h1>Capital Connect</h1><p>BINANCE FUTURES • PAPER DEMO • NO REAL ORDERS</p><section><select id="pair"><option>SOLUSDT</option><option>BSBUSDT</option></select><label>Leverage <input id="lev" type="number" min="1" max="20" value="3"></label><button onclick="cmd('start')">Start</button><button class="stop" onclick="cmd('stop')">Stop</button><p>Pair and leverage apply when you press Start. Stop pauses new entries.</p><p>1% stop loss · 4% take profit · 0.5% trailing after 1% gain</p></section><section><h2 id="bot-status" role="status">Checking bot status…</h2><p id="entry-status"></p><h2 id="price"></h2><canvas id="chart" width="600" height="180"></canvas><p id="bal"></p><p id="pnl"></p><p id="realized-pnl"></p><p id="err" role="alert"></p></section><section><h3>Position and trade history</h3><p id="position"></p><button id="open-long" onclick="cmd('long')" disabled>Open paper long</button><button id="open-short" class="stop" onclick="cmd('short')" disabled>Open paper short</button><button id="close-position" class="stop" onclick="cmd('close')" disabled>Close paper position</button><p id="manual-settings"></p><h4>Closed paper trades</h4><div id="trades"></div></section><script>
+PAGE='''<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{background:#10151d;color:#e9edf4;font:16px system-ui;margin:24px}section{background:#1b2430;padding:20px;border-radius:12px;margin:12px 0}button,select,input{padding:12px;margin:5px;background:#263443;color:white;border:1px solid #526174;border-radius:6px}button{background:#087d55}button.stop{background:#a52e40}button:disabled{opacity:.55}pre{white-space:pre-wrap}canvas{width:100%;height:180px}</style><h1>Capital Connect</h1><p>BINANCE FUTURES • PAPER DEMO • NO REAL ORDERS</p><section><select id="pair"><option>SOLUSDT</option><option>BSBUSDT</option></select><label>Leverage <input id="lev" type="number" min="1" max="20" value="3"></label><button onclick="cmd('start')">Start</button><button class="stop" onclick="cmd('stop')">Stop</button><p>Pair and leverage apply when you press Start. Stop pauses new entries.</p><p>1% stop loss · 4% take profit · 0.5% trailing after 1% gain</p></section><section><h2 id="bot-status" role="status">Checking bot status…</h2><p id="entry-status"></p><h2 id="price"></h2><canvas id="chart" width="600" height="180"></canvas><p id="bal"></p><p id="pnl"></p><p id="realized-pnl"></p><p>Paper estimates use 0.05% fees and 0.02% slippage per side. Futures funding is excluded.</p><p id="err" role="alert"></p></section><section><h3>Position and trade history</h3><p id="position"></p><button id="open-long" onclick="cmd('long')" disabled>Open paper long</button><button id="open-short" class="stop" onclick="cmd('short')" disabled>Open paper short</button><button id="close-position" class="stop" onclick="cmd('close')" disabled>Close paper position</button><p id="manual-settings"></p><h4>Closed paper trades</h4><div id="trades"></div></section><script>
 const pair = document.getElementById('pair');
 const leverage = document.getElementById('lev');
 const botStatus = document.getElementById('bot-status');
@@ -241,8 +259,12 @@ async function refresh() {
         entryStatus.textContent = describeEntry(state.automatic_entry);
         quote.textContent = state.symbol + ' ' + (state.price ?? 'Waiting for price');
         balance.textContent = 'Demo balance: ' + state.balance.toFixed(2) + ' USDT';
-        openPnl.textContent = 'Open P&L: ' + (state.pnl === null ? '—' : state.pnl.toFixed(4) + ' USDT');
-        realizedPnl.textContent = 'Realized P&L: ' + state.realized_pnl.toFixed(4) + ' USDT';
+        openPnl.textContent = 'Est. open P&L after fees and slippage: ' + (state.pnl === null ? '—' : state.pnl.toFixed(4) + ' USDT');
+        const hasLegacyTrades = state.trades.some(trade => trade.estimated_costs == null);
+        const realizedLabel = hasLegacyTrades
+            ? 'Realized P&L (includes older gross trades): '
+            : 'Est. realized P&L after fees and slippage: ';
+        realizedPnl.textContent = realizedLabel + state.realized_pnl.toFixed(4) + ' USDT';
         openPnl.style.color = state.pnl < 0 ? '#ff6474' : '#43d99b';
         feedError.textContent = [controlError, state.error].filter(Boolean).join(' ');
         position.textContent = hasPosition
@@ -254,8 +276,12 @@ async function refresh() {
         for (const trade of state.trades.slice(-10).reverse()) {
             const row = document.createElement('p');
             const side = trade.direction === 1 ? 'Long' : 'Short';
+            const result = trade.estimated_costs == null
+                ? 'Gross P&L ' + trade.pnl.toFixed(4) + ' USDT'
+                : 'Est. P&L ' + trade.pnl.toFixed(4) + ' USDT (fees and slippage '
+                    + trade.estimated_costs.toFixed(4) + ' USDT)';
             row.textContent = side + ' ' + trade.symbol + ' · ' + trade.entry + ' → ' + trade.exit
-                + ' · P&L ' + trade.pnl.toFixed(4) + ' USDT' + describeSource(trade.source);
+                + ' · ' + result + describeSource(trade.source);
             tradeHistory.append(row);
         }
         drawChart(state.history);
