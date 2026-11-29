@@ -61,7 +61,7 @@ def save_state(changes, closed_trade=None, version=None):
 
 def open_position(price, direction, leverage, *, source='manual'):
     position = dict(entry=price, direction=direction, notional=10*leverage, peak=0., source=source)
-    next_entry_at = max(S['next_entry_at'], time.time() + ENTRY_INTERVAL_SECONDS)
+    next_entry_at = max(S.get('next_entry_at', 0), time.time() + ENTRY_INTERVAL_SECONDS)
     save_state(dict(position=position, leverage=leverage, next_entry_at=next_entry_at))
     _, costs = paper_pnl(position, price)
     S['pnl'] = -costs
@@ -120,7 +120,7 @@ def close_position(price):
     version, trade, realized_pnl = pending_close
     changes = dict(position=None)
     if realized_pnl < 0:
-        changes['next_entry_at'] = max(S['next_entry_at'], trade['closed_at'] + LOSS_COOLDOWN_SECONDS)
+        changes['next_entry_at'] = max(S.get('next_entry_at', 0), trade['closed_at'] + LOSS_COOLDOWN_SECONDS)
     save_state(changes, closed_trade=pending_close, version=version)
 
     S['balance'] += realized_pnl
