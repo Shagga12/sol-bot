@@ -117,6 +117,39 @@ class BinanceDemoClient:
         rounded = (price / tick).to_integral_value(rounding=rounding) * tick
         return format(rounded, "f")
 
+    def _position_amount(self, symbol):
+        rows = self._signed_request("GET", "/fapi/v2/positionRisk", {"symbol": symbol})
+        if isinstance(rows, dict):
+            rows = [rows]
+        matches = [row for row in rows if row.get("symbol") == symbol]
+        if len(matches) != 1:
+            raise BinanceDemoError("Could not verify the Binance Demo position for this symbol.")
+        try:
+            return Decimal(str(matches[0].get("positionAmt", "0")))
+        except Exception:
+            raise BinanceDemoError("Binance returned an invalid position amount.") from None
+
+    def _emergency_close_actual_position(self, symbol):
+        amount = self._position_amount(symbol)
+        if amount == 0:
+            return
+        info = self._public_get("/fapi/v1/exchangeInfo")
+        item = next((x for x in info.get("symbols", []) if x.get("symbol") == symbol), None)
+        if not item:
+            raise BinanceDemoError("Could not verify the symbol quantity rules for emergency close.")
+        lot = next((x for x in item.get("filters", []) if x.get("filterType") == "LOT_SIZE"), {})
+        step = Decimal(lot.get("stepSize", "0"))
+        quantity = (abs(amount) / step).to_integral_value(rounding=ROUND_DOWN) * step if step > 0 else Decimal("0")
+        if quantity <= 0:
+            raise BinanceDemoError("Actual demo position is below the permitted close quantity.")
+        self._signed_request("DELETE", "/fapi/v1/allOpenOrders", {"symbol": symbol})
+        self._signed_request("POST", "/fapi/v1/order", {
+            "symbol": symbol, "side": "SELL" if amount > 0 else "BUY",
+            "type": "MARKET", "quantity": format(quantity, "f"), "reduceOnly": "true"
+        })
+        if self._position_amount(symbol) != 0:
+            raise BinanceDemoError("Binance Demo still reports an open position after emergency close.")
+
     def place_protected_demo_market_order(self, symbol, direction, notional, leverage,
                                           stop_loss_pct=0.01, take_profit_pct=0.04):
         """Place a small Futures Demo market entry with exchange-side stop and take-profit.
@@ -136,6 +169,8 @@ class BinanceDemoClient:
         mode = self._signed_request("GET", "/fapi/v1/positionSide/dual")
         if mode.get("dualSidePosition"):
             raise BinanceDemoError("Hedge mode is not supported; use one-way mode in Binance Demo.")
+        if self._position_amount(symbol) != 0:
+            raise BinanceDemoError("A Binance Demo position is already open for this symbol; refusing a second entry.")
         self._signed_request("POST", "/fapi/v1/leverage", {
             "symbol": symbol, "leverage": leverage
         })
@@ -177,11 +212,7 @@ class BinanceDemoClient:
             }
         except Exception:
             try:
-                self._signed_request("DELETE", "/fapi/v1/allOpenOrders", {"symbol": symbol})
-                self._signed_request("POST", "/fapi/v1/order", {
-                    "symbol": symbol, "side": exit_side, "type": "MARKET",
-                    "quantity": format(quantity, "f"), "reduceOnly": "true"
-                })
+                self._emergency_close_actual_position(symbol)
             except Exception:
                 raise BinanceDemoError(
                     "Protection failed and emergency close was not confirmed. Stop the demo and inspect the Binance Demo position immediately."
