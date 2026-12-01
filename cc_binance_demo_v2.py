@@ -37,9 +37,11 @@ def restore_ledger(store):
     S.update(state, balance=STARTING_BALANCE + realized_pnl, trades=trades,
              pnl=None, price=None, history=[])
     S.pop('last_quote_at', None)
-    print(f'Paper trade ledger ready; restored {len(trades)} closed trades; '
-          f'bot {"running" if S["running"] else "stopped"}; '
-          f'open position {"yes" if S["position"] else "no"}', flush=True)
+    print(f'PAPER_DB_AUDIT closed_trades={len(trades)} '
+          f'realized_pnl_usdt={realized_pnl:.4f} '
+          f'demo_balance_usdt={S["balance"]:.4f} '
+          f'bot={"running" if S["running"] else "stopped"} '
+          f'open_position={"yes" if S["position"] else "no"}', flush=True)
 
 
 def save_state(changes, closed_trade=None, version=None):
