@@ -181,6 +181,7 @@ class BinanceDemoClientTests(unittest.TestCase):
   client._signed_request=Mock(side_effect=[
    [{'symbol':'SOLUSDT','positionAmt':'0.037'}],
    {'orderId':123},
+   {'orderId':124},
    [{'symbol':'SOLUSDT','positionAmt':'0'}],
   ])
   client._public_get=Mock(return_value={'symbols':[{
