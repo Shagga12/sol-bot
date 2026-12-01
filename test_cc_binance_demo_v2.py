@@ -175,3 +175,21 @@ class BinanceDemoClientTests(unittest.TestCase):
  def test_requires_credentials(self):
   with patch.dict('os.environ',{},clear=True):
    with self.assertRaises(BinanceDemoError): BinanceDemoClient()
+
+ def test_emergency_close_uses_exchange_reported_position_not_requested_size(self):
+  client=BinanceDemoClient('demo-key','demo-secret')
+  client._signed_request=Mock(side_effect=[
+   [{'symbol':'SOLUSDT','positionAmt':'0.037'}],
+   {'orderId':123},
+   [{'symbol':'SOLUSDT','positionAmt':'0'}],
+  ])
+  client._public_get=Mock(return_value={'symbols':[{
+   'symbol':'SOLUSDT','filters':[{'filterType':'LOT_SIZE','stepSize':'0.001'}]
+  }]})
+  client._emergency_close_actual_position('SOLUSDT')
+  calls=client._signed_request.call_args_list
+  self.assertEqual(calls[1].args[0],'DELETE')
+  self.assertEqual(calls[2].args[1],'/fapi/v1/order')
+  self.assertEqual(calls[2].args[2]['quantity'],'0.037')
+  self.assertEqual(calls[2].args[2]['side'],'SELL')
+  self.assertEqual(calls[2].args[2]['reduceOnly'],'true')
