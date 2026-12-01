@@ -7,6 +7,7 @@ from uuid import uuid4
 import base64
 
 from cc_demo_ledger import PaperLedger, PaperStateConflict
+from cc_binance_demo_client import BinanceDemoClient, BinanceDemoError
 
 LOCK=threading.RLock()
 STARTING_BALANCE = 1000.
@@ -338,6 +339,16 @@ class Handler(BaseHTTPRequestHandler):
         path=urlsplit(self.path).path
         if path=='/health': return self.reply('{"demo":true}')
         if not self.auth(): return
+        if path=='/binance-demo/account':
+            try:
+                account = BinanceDemoClient().account()
+                assets = [dict(asset=a.get('asset'), walletBalance=a.get('walletBalance'),
+                               availableBalance=a.get('availableBalance'))
+                          for a in account.get('assets', []) if a.get('asset') == 'USDT']
+                return self.reply(json.dumps(dict(connected=True, canTrade=account.get('canTrade'),
+                                                  assets=assets)))
+            except BinanceDemoError as error:
+                return self.reply(json.dumps(dict(connected=False, error=str(error))), status=502)
         if path=='/state':
             with LOCK:
                 state = dict(S, quote_fresh=has_fresh_quote(), realized_pnl=S['balance']-STARTING_BALANCE,
@@ -349,6 +360,21 @@ class Handler(BaseHTTPRequestHandler):
         self.reply('Not found','text/plain',404)
     def do_POST(self):
         if not self.auth(): return
+        if self.path == '/binance-demo/test-order':
+            if self.headers.get_content_type() != 'application/json':
+                return self.reply('Expected a JSON test-order request', 'text/plain', 415)
+            try:
+                n=int(self.headers.get('Content-Length','0'))
+                if not 0<n<4096: raise ValueError()
+                request=json.loads(self.rfile.read(n))
+                result=BinanceDemoClient().test_order(request['symbol'], request['side'], request['quantity'])
+                return self.reply(json.dumps(dict(ok=True, validated=True,
+                    message='Binance accepted the test-order validation; no order was executed.',
+                    response=result)))
+            except BinanceDemoError as error:
+                return self.reply(json.dumps(dict(ok=False, error=str(error))), status=502)
+            except (KeyError, TypeError, ValueError):
+                return self.reply('Invalid test-order request', 'text/plain', 400)
         if self.path!='/control': return self.reply('Not found','text/plain',404)
         if self.headers.get_content_type() != 'application/json':
             return self.reply('Expected a JSON control request', 'text/plain', 415)
