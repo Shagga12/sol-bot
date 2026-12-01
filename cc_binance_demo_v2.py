@@ -360,6 +360,26 @@ class Handler(BaseHTTPRequestHandler):
         self.reply('Not found','text/plain',404)
     def do_POST(self):
         if not self.auth(): return
+        if self.path == '/binance-demo/open-protected':
+            if self.headers.get_content_type() != 'application/json':
+                return self.reply('Expected a JSON demo-order request', 'text/plain', 415)
+            try:
+                n=int(self.headers.get('Content-Length','0'))
+                if not 0<n<4096: raise ValueError()
+                request=json.loads(self.rfile.read(n))
+                symbol=request['symbol']
+                direction=request['direction']
+                notional=float(request.get('notional', 10))
+                leverage=int(request.get('leverage', 3))
+                if symbol not in ('SOLUSDT','BSBUSDT') or direction not in ('LONG','SHORT'):
+                    raise ValueError()
+                result=BinanceDemoClient().place_protected_demo_market_order(
+                    symbol, direction, notional, leverage, 0.01, 0.04)
+                return self.reply(json.dumps(dict(ok=True, demo=True, result=result)))
+            except BinanceDemoError as error:
+                return self.reply(json.dumps(dict(ok=False, demo=True, error=str(error))), status=502)
+            except (KeyError, TypeError, ValueError):
+                return self.reply('Invalid protected demo-order request', 'text/plain', 400)
         if self.path == '/binance-demo/test-order':
             if self.headers.get_content_type() != 'application/json':
                 return self.reply('Expected a JSON test-order request', 'text/plain', 415)
