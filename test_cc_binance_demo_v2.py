@@ -55,7 +55,10 @@ class DemoTests(unittest.TestCase):
   closed_balance=m.S['balance']
   m.S.update(balance=1000.,trades=[])
   store.restore.return_value=(version,state,[trade],pnl)
-  m.restore_ledger(store)
+  with patch('builtins.print') as audit_log:
+   m.restore_ledger(store)
+  self.assertTrue(any('PAPER_DB_AUDIT closed_trades=1' in call.args[0]
+                      for call in audit_log.call_args_list))
   self.assertEqual(m.S['trades'],[trade])
   self.assertEqual(m.S['balance'],closed_balance)
  def test_failed_close_retries_with_same_trade_id_and_exit_price(self):
