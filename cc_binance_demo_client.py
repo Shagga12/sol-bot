@@ -65,6 +65,18 @@ class BinanceDemoClient:
         """Read authenticated Futures Demo account information; submits no orders."""
         return self._signed_request("GET", "/fapi/v2/account")
 
+    def verify_flat_and_no_open_orders(self, symbol):
+        """Confirm exchange-side flat position and no resting orders for reconciliation."""
+        if symbol not in ALLOWED_SYMBOLS:
+            raise BinanceDemoError("Symbol is not enabled for this Capital Connect demo.")
+        amount = self._position_amount(symbol)
+        orders = self._signed_request("GET", "/fapi/v1/openOrders", {"symbol": symbol})
+        if amount != 0 or not isinstance(orders, list) or orders:
+            raise BinanceDemoError(
+                "Reconciliation blocked: Binance Demo still reports a position or open order."
+            )
+        return {"symbol": symbol, "position_amount": str(amount), "open_orders": 0}
+
     @staticmethod
     def _validate_order_inputs(symbol, side, quantity):
         if symbol not in ALLOWED_SYMBOLS:
