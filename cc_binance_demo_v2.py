@@ -361,6 +361,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.auth(): return
         if self.path == '/binance-demo/open-protected':
+            if os.environ.get('CC_BINANCE_DEMO_ORDERS_ENABLED', '').lower() != 'true':
+                return self.reply('{"ok":false,"demo":true,"error":"Binance Demo order entry is disabled until separately approved."}', status=403)
             if self.headers.get_content_type() != 'application/json':
                 return self.reply('Expected a JSON demo-order request', 'text/plain', 415)
             try:
