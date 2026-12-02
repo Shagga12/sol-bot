@@ -146,6 +146,29 @@ class DemoTests(unittest.TestCase):
   with patch.object(m,'ledger',store), self.assertRaises(m.PaperStorageError):
    m.save_state(dict(running=True))
   self.assertFalse(m.S['running'])
+
+ def test_binance_demo_order_entry_disabled_by_default(self):
+  with m.ThreadingHTTPServer(('127.0.0.1',0),m.Handler) as server:
+   thread=Thread(target=server.serve_forever,daemon=True)
+   thread.start()
+   try:
+    with patch.dict(m.os.environ,{'CC_DEMO_PASSWORD':'test-password','CC_BINANCE_DEMO_ORDERS_ENABLED':''}):
+     auth='Basic '+b64encode(b'admin:test-password').decode()
+     conn=HTTPConnection(*server.server_address,timeout=2)
+     try:
+      conn.request('POST','/binance-demo/open-protected',
+                   m.json.dumps({'symbol':'SOLUSDT','direction':'LONG'}),
+                   {'Authorization':auth,'Content-Type':'application/json'})
+      response=conn.getresponse()
+      body=response.read()
+      self.assertEqual(response.status,403)
+      self.assertIn(b'order entry is disabled',body)
+     finally:
+      conn.close()
+   finally:
+    server.shutdown()
+    thread.join()
+
 if __name__=='__main__':unittest.main()
 
 from unittest.mock import patch
