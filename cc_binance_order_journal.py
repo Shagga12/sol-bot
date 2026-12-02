@@ -50,25 +50,32 @@ class BinanceOrderJournal:
 
     def reserve(self, request_id, symbol, request):
         """Atomically reserve a unique request and one active order per symbol."""
-        with self.connect(self.database_url, connect_timeout=3) as db:
-            inserted = db.execute("""
+        try:
+            with self.connect(self.database_url, connect_timeout=3) as db:
+                inserted = db.execute("""
                 INSERT INTO cc_binance_demo_order_journal
                     (request_id, symbol, status, request)
                 VALUES (%s, %s, 'PREPARED', %s)
                 ON CONFLICT (request_id) DO NOTHING
                 RETURNING request_id
             """, (request_id, symbol, self.jsonb(request))).fetchone()
-            if inserted:
-                return {"created": True, "status": "PREPARED"}
-            existing = db.execute("""
-                SELECT symbol, status FROM cc_binance_demo_order_journal
-                WHERE request_id = %s
-            """, (request_id,)).fetchone()
-            if existing:
-                return {"created": False, "status": existing[1], "symbol": existing[0]}
-            raise DuplicateOrderError(
-                "Another Binance Demo order is already active or unresolved for this symbol."
-            )
+                if inserted:
+                    return {"created": True, "status": "PREPARED"}
+                existing = db.execute("""
+                    SELECT symbol, status FROM cc_binance_demo_order_journal
+                    WHERE request_id = %s
+                """, (request_id,)).fetchone()
+                if existing:
+                    return {"created": False, "status": existing[1], "symbol": existing[0]}
+                raise DuplicateOrderError(
+                    "Another Binance Demo order is already active or unresolved for this symbol."
+                )
+        except Exception as error:
+            if type(error).__name__ == "UniqueViolation":
+                raise DuplicateOrderError(
+                    "Another Binance Demo order is already active or unresolved for this symbol."
+                ) from None
+            raise
 
     def set_status(self, request_id, status, result=None, error=None):
         allowed = {"SUBMITTING", "UNKNOWN", "ENTRY_ACCEPTED", "PROTECTED"}
