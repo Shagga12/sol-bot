@@ -101,3 +101,15 @@ class BinanceOrderJournal:
             return None
         return {"symbol": row[0], "status": row[1], "request": row[2],
                 "result": row[3], "error": row[4]}
+
+    def resolve(self, request_id):
+        """Release the per-symbol lock only after exchange reconciliation succeeds."""
+        with self.connect(self.database_url, connect_timeout=3) as db:
+            changed = db.execute("""
+                UPDATE cc_binance_demo_order_journal
+                SET status = 'RESOLVED', updated_at = now()
+                WHERE request_id = %s
+                  AND status IN ('UNKNOWN','ENTRY_ACCEPTED','PROTECTED')
+            """, (request_id,)).rowcount
+            if changed != 1:
+                raise RuntimeError("Only an existing unresolved order can be reconciled.")
