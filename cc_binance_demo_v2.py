@@ -362,6 +362,32 @@ class Handler(BaseHTTPRequestHandler):
         self.reply('Not found','text/plain',404)
     def do_POST(self):
         if not self.auth(): return
+        if self.path == '/binance-demo/reconcile':
+            if self.headers.get_content_type() != 'application/json':
+                return self.reply('Expected a JSON reconciliation request', 'text/plain', 415)
+            try:
+                n=int(self.headers.get('Content-Length','0'))
+                if not 0<n<4096: raise ValueError()
+                request=json.loads(self.rfile.read(n))
+                request_id=str(UUID(str(request['request_id'])))
+                if order_journal is None:
+                    return self.reply('Durable order journal is unavailable.', 'text/plain', 503)
+                record=order_journal.get(request_id)
+                if record is None:
+                    return self.reply('Order request was not found.', 'text/plain', 404)
+                verification=BinanceDemoClient().verify_flat_and_no_open_orders(record['symbol'])
+                order_journal.resolve(request_id)
+                return self.reply(json.dumps(dict(ok=True, reconciled=True,
+                    request_id=request_id, verification=verification)))
+            except BinanceDemoError as error:
+                return self.reply(json.dumps(dict(ok=False, reconciled=False,
+                    error=str(error))), status=409)
+            except (KeyError, TypeError, ValueError):
+                return self.reply('Invalid reconciliation request; request_id must be a UUID',
+                                  'text/plain', 400)
+            except Exception:
+                return self.reply('Reconciliation could not be completed; order remains locked.',
+                                  'text/plain', 503)
         if self.path == '/binance-demo/open-protected':
             if os.environ.get('CC_BINANCE_DEMO_ORDERS_ENABLED', '').lower() != 'true':
                 return self.reply('{"ok":false,"demo":true,"error":"Binance Demo order entry is disabled until separately approved."}', status=403)
