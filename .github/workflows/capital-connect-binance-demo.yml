@@ -19,4 +19,4 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r requirements-cc-demo.txt
       - name: Run demo and Binance API unit tests
-        run: python -m unittest -v test_cc_binance_demo_v2
+        run: python -m unittest -v test_cc_binance_demo_v2 test_cc_binance_order_journal

@@ -3,11 +3,12 @@ import os, json, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from hmac import compare_digest
 from urllib.parse import urlsplit
-from uuid import uuid4
+from uuid import uuid4, UUID
 import base64
 
 from cc_demo_ledger import PaperLedger, PaperStateConflict
 from cc_binance_demo_client import BinanceDemoClient, BinanceDemoError
+from cc_binance_order_journal import BinanceOrderJournal, DuplicateOrderError
 
 LOCK=threading.RLock()
 STARTING_BALANCE = 1000.
@@ -21,6 +22,7 @@ SIGNAL_THRESHOLD = .001
 ESTIMATED_FEE_RATE = .0005
 ESTIMATED_SLIPPAGE_RATE = .0002
 ledger = None
+order_journal = None
 state_version = None
 pending_close = None
 
@@ -360,28 +362,86 @@ class Handler(BaseHTTPRequestHandler):
         self.reply('Not found','text/plain',404)
     def do_POST(self):
         if not self.auth(): return
+        if self.path == '/binance-demo/reconcile':
+            if self.headers.get_content_type() != 'application/json':
+                return self.reply('Expected a JSON reconciliation request', 'text/plain', 415)
+            try:
+                n=int(self.headers.get('Content-Length','0'))
+                if not 0<n<4096: raise ValueError()
+                request=json.loads(self.rfile.read(n))
+                request_id=str(UUID(str(request['request_id'])))
+                if order_journal is None:
+                    return self.reply('Durable order journal is unavailable.', 'text/plain', 503)
+                record=order_journal.get(request_id)
+                if record is None:
+                    return self.reply('Order request was not found.', 'text/plain', 404)
+                verification=BinanceDemoClient().verify_flat_and_no_open_orders(record['symbol'])
+                order_journal.resolve(request_id)
+                return self.reply(json.dumps(dict(ok=True, reconciled=True,
+                    request_id=request_id, verification=verification)))
+            except BinanceDemoError as error:
+                return self.reply(json.dumps(dict(ok=False, reconciled=False,
+                    error=str(error))), status=409)
+            except (KeyError, TypeError, ValueError):
+                return self.reply('Invalid reconciliation request; request_id must be a UUID',
+                                  'text/plain', 400)
+            except Exception:
+                return self.reply('Reconciliation could not be completed; order remains locked.',
+                                  'text/plain', 503)
         if self.path == '/binance-demo/open-protected':
             if os.environ.get('CC_BINANCE_DEMO_ORDERS_ENABLED', '').lower() != 'true':
                 return self.reply('{"ok":false,"demo":true,"error":"Binance Demo order entry is disabled until separately approved."}', status=403)
             if self.headers.get_content_type() != 'application/json':
                 return self.reply('Expected a JSON demo-order request', 'text/plain', 415)
+            request_id = None
             try:
                 n=int(self.headers.get('Content-Length','0'))
                 if not 0<n<4096: raise ValueError()
                 request=json.loads(self.rfile.read(n))
+                request_id=str(UUID(str(request['request_id'])))
                 symbol=request['symbol']
                 direction=request['direction']
                 notional=float(request.get('notional', 10))
                 leverage=int(request.get('leverage', 3))
                 if symbol not in ('SOLUSDT','BSBUSDT') or direction not in ('LONG','SHORT'):
                     raise ValueError()
-                result=BinanceDemoClient().place_protected_demo_market_order(
-                    symbol, direction, notional, leverage, 0.01, 0.04)
-                return self.reply(json.dumps(dict(ok=True, demo=True, result=result)))
-            except BinanceDemoError as error:
-                return self.reply(json.dumps(dict(ok=False, demo=True, error=str(error))), status=502)
+                if order_journal is None:
+                    return self.reply('Durable order journal is unavailable; Binance Demo order entry is blocked.',
+                                      'text/plain', 503)
+                reservation=order_journal.reserve(request_id, symbol, {
+                    'symbol':symbol, 'direction':direction, 'notional':notional,
+                    'leverage':leverage, 'stop_loss_pct':0.01, 'take_profit_pct':0.04
+                })
+                if not reservation['created']:
+                    return self.reply(json.dumps(dict(
+                        ok=False, demo=True, duplicate=True, request_id=request_id,
+                        status=reservation['status'],
+                        error='This request was already recorded. It will not be submitted again.'
+                    )), status=409)
+                order_journal.set_status(request_id, 'SUBMITTING')
+                try:
+                    result=BinanceDemoClient().place_protected_demo_market_order(
+                        symbol, direction, notional, leverage, 0.01, 0.04)
+                    order_journal.set_status(request_id, 'PROTECTED', result=result)
+                    return self.reply(json.dumps(dict(ok=True, demo=True,
+                        request_id=request_id, status='PROTECTED', result=result)))
+                except Exception as error:
+                    # Never retry automatically: the exchange may have accepted an entry
+                    # before a network timeout or a protective-order failure.
+                    order_journal.set_status(request_id, 'UNKNOWN', error=type(error).__name__)
+                    return self.reply(json.dumps(dict(ok=False, demo=True,
+                        request_id=request_id, status='UNKNOWN',
+                        error='Submission outcome is uncertain. Do not retry; reconcile Binance Demo first.')),
+                        status=502)
+            except DuplicateOrderError as error:
+                return self.reply(json.dumps(dict(ok=False, demo=True, duplicate=True,
+                    error=str(error))), status=409)
             except (KeyError, TypeError, ValueError):
-                return self.reply('Invalid protected demo-order request', 'text/plain', 400)
+                return self.reply('Invalid protected demo-order request; request_id must be a UUID',
+                                  'text/plain', 400)
+            except Exception as error:
+                return self.reply(json.dumps(dict(ok=False, demo=True,
+                    error='Order journal unavailable; no order was submitted.')), status=503)
         if self.path == '/binance-demo/test-order':
             if self.headers.get_content_type() != 'application/json':
                 return self.reply('Expected a JSON test-order request', 'text/plain', 415)
@@ -450,6 +510,8 @@ if __name__=='__main__':
         try:
             ledger = PaperLedger(database_url)
             restore_ledger(ledger)
+            order_journal = BinanceOrderJournal(database_url)
+            order_journal.initialize()
         except Exception as error:
             raise SystemExit(f'Paper trade ledger startup failed ({type(error).__name__})') from None
     threading.Thread(target=verify_feeds,daemon=True).start()
