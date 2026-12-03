@@ -408,6 +408,11 @@ class Handler(BaseHTTPRequestHandler):
                 if order_journal is None:
                     return self.reply('Durable order journal is unavailable; Binance Demo order entry is blocked.',
                                       'text/plain', 503)
+                if not order_journal.claim_one_time_test():
+                    return self.reply(json.dumps(dict(
+                        ok=False, demo=True, one_time_limit_reached=True,
+                        error='The single protected Binance Demo test allowance has already been consumed.'
+                    )), status=409)
                 reservation=order_journal.reserve(request_id, symbol, {
                     'symbol':symbol, 'direction':direction, 'notional':notional,
                     'leverage':leverage, 'stop_loss_pct':0.01, 'take_profit_pct':0.04
