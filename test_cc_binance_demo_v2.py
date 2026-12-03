@@ -147,6 +147,32 @@ class DemoTests(unittest.TestCase):
    m.save_state(dict(running=True))
   self.assertFalse(m.S['running'])
 
+ def test_binance_demo_one_time_guard_blocks_reuse(self):
+  with m.ThreadingHTTPServer(('127.0.0.1',0),m.Handler) as server:
+   thread=Thread(target=server.serve_forever,daemon=True)
+   thread.start()
+   try:
+    journal=Mock()
+    journal.claim_one_time_test.return_value=False
+    with patch.dict(m.os.environ,{'CC_DEMO_PASSWORD':'test-password','CC_BINANCE_DEMO_ORDERS_ENABLED':'true'}), patch.object(m,'order_journal',journal):
+     auth='Basic '+b64encode(b'admin:test-password').decode()
+     conn=HTTPConnection(*server.server_address,timeout=2)
+     try:
+      request_id='123e4567-e89b-12d3-a456-426614174000'
+      conn.request('POST','/binance-demo/open-protected',
+                   m.json.dumps({'request_id':request_id,'symbol':'SOLUSDT','direction':'LONG','notional':10,'leverage':1}),
+                   {'Authorization':auth,'Content-Type':'application/json'})
+      response=conn.getresponse()
+      body=response.read()
+      self.assertEqual(response.status,409)
+      self.assertIn(b'one_time_limit_reached',body)
+      journal.reserve.assert_not_called()
+     finally:
+      conn.close()
+   finally:
+    server.shutdown()
+    thread.join()
+
  def test_binance_demo_order_entry_disabled_by_default(self):
   with m.ThreadingHTTPServer(('127.0.0.1',0),m.Handler) as server:
    thread=Thread(target=server.serve_forever,daemon=True)
