@@ -48,6 +48,27 @@ class BinanceOrderJournal:
                 ('PREPARED','SUBMITTING','UNKNOWN','ENTRY_ACCEPTED','PROTECTED')
             """)
 
+    def claim_one_time_test(self):
+        """Atomically consume the lifetime single protected Demo-order allowance.
+
+        Never release this claim, including after failure or reconciliation. This
+        deliberately fails closed so this service can submit at most one order.
+        """
+        with self.connect(self.database_url, connect_timeout=3) as db:
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS cc_binance_demo_one_time_guard (
+                    guard_key text PRIMARY KEY,
+                    claimed_at timestamptz NOT NULL DEFAULT now()
+                )
+            """)
+            claimed = db.execute("""
+                INSERT INTO cc_binance_demo_one_time_guard (guard_key)
+                VALUES ('single_protected_demo_order_test')
+                ON CONFLICT (guard_key) DO NOTHING
+                RETURNING guard_key
+            """).fetchone()
+        return claimed is not None
+
     def reserve(self, request_id, symbol, request):
         """Atomically reserve a unique request and one active order per symbol."""
         try:
