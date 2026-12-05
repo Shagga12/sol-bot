@@ -61,6 +61,9 @@ class DemoTests(unittest.TestCase):
    self.assertIsNone(m.S['position'])
    clock.return_value=2800
    m.tick(121)
+   self.assertIsNone(m.S['position'])
+   m.tick(122)
+   m.tick(123)
    self.assertIsNotNone(m.S['position'])
  def test_trade_is_restored_with_realized_balance(self):
   store=Mock()
