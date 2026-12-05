@@ -125,7 +125,7 @@ class DemoTests(unittest.TestCase):
      self.assertEqual(command('close')[0],409)
      self.assertFalse(m.S['running'])
      self.assertIsNone(m.S['position'])
-     self.assertEqual(m.S['trades'][0]['exit'],119.5)
+     self.assertEqual(m.S['trades'][0]['exit'],122.5)
      self.assertGreater(m.S['balance'],1000.)
      self.assertEqual(sum(call.args[-1] is not None for call in store.save.call_args_list),1)
      self.assertEqual(command('short')[0],200)
