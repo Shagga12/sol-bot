@@ -7,6 +7,8 @@ import cc_binance_demo_v2 as m
 class DemoTests(unittest.TestCase):
  def setUp(self):
   m.pending_close=None
+  m.signal_candidate=0
+  m.signal_confirmations=0
   self.addCleanup(setattr,m,'pending_close',None)
   m.state_version=None
   self.addCleanup(setattr,m,'state_version',None)
@@ -28,12 +30,26 @@ class DemoTests(unittest.TestCase):
   self.assertIsNone(m.S['position'])
  def test_entry(self):
   m.S['running']=True
-  for p in range(100,120):m.tick(p)
+  for p in range(100,123):m.tick(p)
   self.assertIsNotNone(m.S['position'])
+ def test_entry_requires_three_confirmed_signals(self):
+  m.S['running']=True
+  for p in range(100,120):m.tick(p)
+  m.tick(120)
+  self.assertIsNone(m.S['position'])
+  m.tick(121)
+  self.assertIsNone(m.S['position'])
+  m.tick(122)
+  self.assertIsNotNone(m.S['position'])
+ def test_choppy_prices_do_not_trigger_entry(self):
+  m.S['running']=True
+  m.S['history']=[100.0]*15+[100.0,101.0,100.0,101.0,100.0]
+  m.tick(100.0)
+  self.assertIsNone(m.S['position'])
  def test_entry_cooldown(self):
   m.S['running']=True
   with patch.object(m.time,'time',return_value=1000) as clock:
-   for p in range(100,120):m.tick(p)
+   for p in range(100,123):m.tick(p)
    self.assertIsNotNone(m.S['position'])
    self.assertEqual(m.S['next_entry_at'],1900)
    m.tick(110)
@@ -94,10 +110,10 @@ class DemoTests(unittest.TestCase):
        conn.close()
 
      self.assertEqual(command('start',symbol='SOLUSDT',leverage=3)[0],200)
-     for price in range(100,120):
+     for price in range(100,123):
       m.tick(price)
      self.assertIsNotNone(m.S['position'])
-     m.tick(119.5)
+     m.tick(122.5)
      self.assertEqual(command('stop')[0],200)
      with patch.object(m.time,'monotonic',return_value=m.S['last_quote_at']+46):
       self.assertEqual(command('close')[0],409)
