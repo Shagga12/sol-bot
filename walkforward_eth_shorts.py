@@ -1,7 +1,8 @@
-"""ETH-only walk-forward validation for Capital Connect short filters.
+"""ETH and BNB walk-forward validation for Capital Connect short filters.
 
-For each chronological fold, select a filter using only prior training candles,
-then evaluate on the immediately following unseen segment. Research only.
+For each chronological fold and symbol, select a filter using only prior
+training candles, then evaluate on the immediately following unseen segment.
+Research only; no exchange orders are placed.
 """
 import itertools
 import json
@@ -29,19 +30,15 @@ def filtered_signal(candles, cfg):
             or m.get("relative_volume", 0) < cfg["relative_volume_min"]
             or m.get("atr_pct", 0) < cfg["atr_pct_min"]
             or m.get("atr_pct", 999) > cfg["atr_pct_max"]):
-        return {"direction": 0, "reason": "eth_walk_forward_filter", "metrics": m}
+        return {"direction": 0, "reason": "walk_forward_filter", "metrics": m}
     return signal
 
 
-def main():
-    candles = bt.fetch_candles("ETHUSDT", bt.DAYS)
-    configs = [
-        dict(zip(GRID, values))
-        for values in itertools.product(*(GRID[key] for key in GRID))
-    ]
+def validate_symbol(symbol, configs):
+    candles = bt.fetch_candles(symbol, bt.DAYS)
     results = {
-        "generated_at": datetime.now(timezone.utc).isoformat(),
-        "symbol": "ETHUSDT",
+        "symbol": symbol,
+        "candles": len(candles),
         "method": "three chronological walk-forward folds; select on prior data only, then test next segment",
         "grid_size": len(configs),
         "folds": [],
@@ -58,7 +55,7 @@ def main():
             for cfg in configs:
                 bt.evaluate_closed_candles = lambda rows, c=cfg: filtered_signal(rows, c)
                 train, train_open = bt.evaluate_period(
-                    candles, MIN_CANDLES, train_end, "ETHUSDT", side_filter="short"
+                    candles, MIN_CANDLES, train_end, symbol, side_filter="short"
                 )
                 candidates.append({
                     "config": cfg,
@@ -73,7 +70,7 @@ def main():
             ))
             bt.evaluate_closed_candles = lambda rows, c=selected["config"]: filtered_signal(rows, c)
             test, test_open = bt.evaluate_period(
-                candles, train_end, test_end, "ETHUSDT", side_filter="short"
+                candles, train_end, test_end, symbol, side_filter="short"
             )
             results["folds"].append({
                 "fold": fold_no,
@@ -90,7 +87,22 @@ def main():
             })
     finally:
         bt.evaluate_closed_candles = original
-    print(json.dumps(results, indent=2))
+    return results
+
+
+def main():
+    configs = [
+        dict(zip(GRID, values))
+        for values in itertools.product(*(GRID[key] for key in GRID))
+    ]
+    report = {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "symbols": {},
+        "warning": "Small samples and regime dependence remain possible. Historical results do not guarantee future performance.",
+    }
+    for symbol in ("ETHUSDT", "BNBUSDT"):
+        report["symbols"][symbol] = validate_symbol(symbol, configs)
+    print(json.dumps(report, indent=2))
 
 
 if __name__ == "__main__":
