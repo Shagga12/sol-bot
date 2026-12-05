@@ -1,0 +1,29 @@
+name: Capital Connect Historical Backtest
+on:
+  push:
+    branches: [capital-connect-historical-backtest]
+    paths:
+      - "backtest_cc_strategy.py"
+      - "cc_strategy.py"
+      - ".github/workflows/capital-connect-backtest.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run historical market-data backtest
+        run: python backtest_cc_strategy.py
+      - name: Upload backtest report
+        uses: actions/upload-artifact@v4
+        with:
+          name: capital-connect-backtest-results
+          path: backtest-results/
+          if-no-files-found: error
