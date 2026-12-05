@@ -286,6 +286,49 @@ class DemoTests(unittest.TestCase):
    finally:
     server.shutdown();thread.join()
 
+ def test_paper_controls_accept_eth_and_bnb_without_enabling_exchange_orders(self):
+  store=Mock()
+  with m.ThreadingHTTPServer(('127.0.0.1',0),m.Handler) as server:
+   thread=Thread(target=server.serve_forever,daemon=True);thread.start()
+   try:
+    with patch.dict(m.os.environ,{'CC_DEMO_PASSWORD':'test-password','CC_BINANCE_DEMO_ORDERS_ENABLED':''}),patch.object(m,'ledger',store):
+     auth='Basic '+b64encode(b'admin:test-password').decode()
+     for symbol in ('ETHUSDT','BNBUSDT'):
+      conn=HTTPConnection(*server.server_address,timeout=2)
+      try:
+       conn.request('POST','/control',m.json.dumps({'action':'apply','symbol':symbol,'leverage':3}),
+                    {'Authorization':auth,'Content-Type':'application/json'})
+       response=conn.getresponse();body=response.read()
+       self.assertEqual(response.status,200,body)
+       self.assertEqual(m.S['symbol'],symbol)
+       self.assertFalse(m.S['running'])
+       conn.request('POST','/control',m.json.dumps({'action':'start','symbol':symbol,'leverage':3}),
+                    {'Authorization':auth,'Content-Type':'application/json'})
+       response=conn.getresponse();body=response.read()
+       self.assertEqual(response.status,200,body)
+       self.assertTrue(m.S['running'])
+       self.assertEqual(m.S['symbol'],symbol)
+       m.S['running']=False
+      finally: conn.close()
+   finally:
+    server.shutdown();thread.join()
+
+ def test_paper_controls_reject_unsupported_symbols(self):
+  with m.ThreadingHTTPServer(('127.0.0.1',0),m.Handler) as server:
+   thread=Thread(target=server.serve_forever,daemon=True);thread.start()
+   try:
+    with patch.dict(m.os.environ,{'CC_DEMO_PASSWORD':'test-password'}):
+     auth='Basic '+b64encode(b'admin:test-password').decode()
+     conn=HTTPConnection(*server.server_address,timeout=2)
+     try:
+      conn.request('POST','/control',m.json.dumps({'action':'apply','symbol':'BTCUSDT','leverage':3}),
+                   {'Authorization':auth,'Content-Type':'application/json'})
+      response=conn.getresponse();response.read()
+      self.assertEqual(response.status,400)
+     finally: conn.close()
+   finally:
+    server.shutdown();thread.join()
+
 if __name__=='__main__':unittest.main()
 
 from unittest.mock import patch
