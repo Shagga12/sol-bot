@@ -305,12 +305,22 @@ def main():
                 candles, MIN_CANDLES, split, symbol, side_filter=side)
             side_test, side_test_open = evaluate_period(
                 candles, split, len(candles) - 1, symbol, side_filter=side)
+            side_htf_train, side_htf_train_open = evaluate_period(
+                candles, MIN_CANDLES, split, symbol, use_htf=True, htf_data=htf_data, side_filter=side)
+            side_htf_test, side_htf_test_open = evaluate_period(
+                candles, split, len(candles) - 1, symbol, use_htf=True, htf_data=htf_data, side_filter=side)
             directional[side] = {
                 "train": metrics(side_train), "test": metrics(side_test),
                 "open_at_train_end_excluded": side_train_open,
                 "open_at_test_end_excluded": side_test_open,
                 "test_exit_reasons": {reason: metrics([t for t in side_test if t["reason"] == reason]) for reason in sorted({t["reason"] for t in side_test})},
                 "test_holding_minutes_mean": round(sum((datetime.fromisoformat(t["exit_time"]) - datetime.fromisoformat(t["entry_time"])).total_seconds() / 60 for t in side_test) / len(side_test), 2) if side_test else 0,
+                "15m_1h_confirmed": {
+                    "train": metrics(side_htf_train), "test": metrics(side_htf_test),
+                    "open_at_train_end_excluded": side_htf_train_open,
+                    "open_at_test_end_excluded": side_htf_test_open,
+                    "test_exit_reasons": {reason: metrics([t for t in side_htf_test if t["reason"] == reason]) for reason in sorted({t["reason"] for t in side_htf_test})},
+                },
             }
             for trade in side_train:
                 trade["period"] = "train"
