@@ -8,13 +8,15 @@ import csv
 import json
 import os
 import time
-import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+import zipfile
+import io
+import calendar
+from datetime import datetime, timezone, timedelta
 
 from cc_strategy import evaluate_closed_candles, MIN_CANDLES
 
-BASE = "https://fapi.binance.com/fapi/v1/klines"
+BASE = "https://data.binance.vision/data/futures/um"
 INTERVAL = "5m"
 DAYS = int(os.getenv("BACKTEST_DAYS", "90"))
 SYMBOLS = ("SOLUSDT", "BSBUSDT")
@@ -32,40 +34,79 @@ TRAIN_FRACTION = 0.70
 
 
 def fetch_candles(symbol, days):
-    end_ms = int(time.time() * 1000)
-    start_ms = end_ms - days * 24 * 60 * 60 * 1000
+    """Download official Binance USD-M monthly/daily archive ZIPs.
+
+    The REST endpoint can return geo-restriction HTTP 451 on hosted runners.
+    Binance publishes the same futures kline data through its public archive.
+    """
+    now = datetime.now(timezone.utc)
+    first_day = (now - timedelta(days=days)).date()
+    last_complete_day = (now - timedelta(days=1)).date()
+    months = []
+    cursor = first_day.replace(day=1)
+    while cursor <= last_complete_day.replace(day=1):
+        months.append(cursor)
+        year = cursor.year + (cursor.month == 12)
+        month = 1 if cursor.month == 12 else cursor.month + 1
+        cursor = cursor.replace(year=year, month=month)
     rows = []
-    cursor = start_ms
-    while cursor < end_ms:
-        query = urllib.parse.urlencode({
-            "symbol": symbol, "interval": INTERVAL, "startTime": cursor,
-            "endTime": end_ms, "limit": 1000,
-        })
-        request = urllib.request.Request(
-            BASE + "?" + query, headers={"User-Agent": "CapitalConnectBacktest/1.0"})
-        with urllib.request.urlopen(request, timeout=30) as response:
-            batch = json.load(response)
-        if not batch:
-            break
-        rows.extend(batch)
-        next_cursor = int(batch[-1][0]) + 1
-        if next_cursor <= cursor:
-            raise RuntimeError("Candle pagination did not advance")
-        cursor = next_cursor
-        time.sleep(0.12)
-    # Exclude the currently forming candle.
-    now = int(time.time() * 1000)
-    candles = []
+    for month_start in months:
+        if month_start < now.date().replace(day=1):
+            period = month_start.strftime("%Y-%m")
+            path = f"monthly/klines/{symbol}/{INTERVAL}/{symbol}-{INTERVAL}-{period}.zip"
+        else:
+            path = None
+        if path:
+            urls = [f"{BASE}/{path}"]
+        else:
+            urls = []
+        for url in urls:
+            request = urllib.request.Request(url, headers={"User-Agent": "CapitalConnectBacktest/1.0"})
+            with urllib.request.urlopen(request, timeout=60) as response:
+                archive = zipfile.ZipFile(io.BytesIO(response.read()))
+            for name in archive.namelist():
+                if not name.lower().endswith(".csv"):
+                    continue
+                for row in csv.reader(io.TextIOWrapper(archive.open(name), encoding="utf-8")):
+                    if not row or not row[0].strip().isdigit():
+                        continue
+                    rows.append(row)
+            time.sleep(0.1)
+    day = max(first_day, now.date().replace(day=1))
+    while day <= last_complete_day:
+        date_text = day.strftime("%Y-%m-%d")
+        path = f"daily/klines/{symbol}/{INTERVAL}/{symbol}-{INTERVAL}-{date_text}.zip"
+        url = f"{BASE}/{path}"
+        request = urllib.request.Request(url, headers={"User-Agent": "CapitalConnectBacktest/1.0"})
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                archive = zipfile.ZipFile(io.BytesIO(response.read()))
+            for name in archive.namelist():
+                if not name.lower().endswith(".csv"):
+                    continue
+                for row in csv.reader(io.TextIOWrapper(archive.open(name), encoding="utf-8")):
+                    if not row or not row[0].strip().isdigit():
+                        continue
+                    rows.append(row)
+        except Exception as error:
+            raise RuntimeError(f"Could not retrieve Binance archive for {symbol} {date_text}: {type(error).__name__}") from error
+        day += timedelta(days=1)
+        time.sleep(0.1)
+
+    start_ms = int((now - timedelta(days=days)).timestamp() * 1000)
+    end_ms = int(now.timestamp() * 1000)
+    unique = {}
     for row in rows:
-        if int(row[6]) >= now:
+        open_time = int(row[0])
+        close_time = int(row[6])
+        if open_time < start_ms or close_time >= end_ms:
             continue
-        candles.append({
-            "open_time": int(row[0]), "close_time": int(row[6]),
-            "open": float(row[1]), "high": float(row[2]),
-            "low": float(row[3]), "close": float(row[4]),
-            "volume": float(row[5]),
-        })
-    unique = {c["open_time"]: c for c in candles}
+        unique[open_time] = {
+            "open_time": open_time, "open": float(row[1]),
+            "high": float(row[2]), "low": float(row[3]),
+            "close": float(row[4]), "volume": float(row[5]),
+            "close_time": close_time,
+        }
     return [unique[k] for k in sorted(unique)]
 
 
