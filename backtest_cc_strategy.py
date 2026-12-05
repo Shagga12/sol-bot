@@ -283,6 +283,7 @@ def main():
         "symbols": {},
     }
     combined_csv = []
+    directional_csv = []
     for symbol in SYMBOLS:
         candles = fetch_candles(symbol, DAYS)
         if len(candles) < MIN_CANDLES + 20:
@@ -308,7 +309,17 @@ def main():
                 "train": metrics(side_train), "test": metrics(side_test),
                 "open_at_train_end_excluded": side_train_open,
                 "open_at_test_end_excluded": side_test_open,
+                "test_exit_reasons": {reason: metrics([t for t in side_test if t["reason"] == reason]) for reason in sorted({t["reason"] for t in side_test})},
+                "test_holding_minutes_mean": round(sum((datetime.fromisoformat(t["exit_time"]) - datetime.fromisoformat(t["entry_time"])).total_seconds() / 60 for t in side_test) / len(side_test), 2) if side_test else 0,
             }
+            for trade in side_train:
+                trade["period"] = "train"
+                trade["analysis_scope"] = side
+                directional_csv.append(trade)
+            for trade in side_test:
+                trade["period"] = "test"
+                trade["analysis_scope"] = side
+                directional_csv.append(trade)
         for t in train_trades:
             t["period"] = "train"
             combined_csv.append(t)
@@ -337,10 +348,10 @@ def main():
         json.dump(all_results, f, indent=2)
     with open("backtest-results/trades.csv", "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=[
-            "symbol", "period", "side", "entry_time", "exit_time", "entry",
+            "symbol", "period", "analysis_scope", "side", "entry_time", "exit_time", "entry",
             "exit", "gross_pnl", "fees", "slippage", "net_pnl", "reason"])
         writer.writeheader()
-        writer.writerows(combined_csv)
+        writer.writerows(combined_csv + directional_csv)
     print(json.dumps(all_results, indent=2))
 
 
