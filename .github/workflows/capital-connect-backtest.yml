@@ -13,6 +13,7 @@ on:
       - "backtest_cc_strategy.py"
       - "cc_strategy.py"
       - "tune_cc_shorts.py"
+      - "walkforward_eth_shorts.py"
       - ".github/workflows/capital-connect-backtest.yml"
   workflow_dispatch:
 permissions:
