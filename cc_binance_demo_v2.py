@@ -236,17 +236,29 @@ def worker():
                 price = float(json.load(r)['price'])
             if not 0 < price < float('inf'):
                 raise ValueError('invalid price')
-            candles = fetch_closed_candles(symbol)
-            if not candles:
-                raise ValueError('no completed candles')
-            signal = evaluate_closed_candles(candles)
-            signal['candle_id'] = candles[-1]['close_time']
+
+            signal = None
+            candle_error = None
+            try:
+                candles = fetch_closed_candles(symbol)
+                if not candles:
+                    raise ValueError('no completed candles')
+                signal = evaluate_closed_candles(candles)
+                signal['candle_id'] = candles[-1]['close_time']
+            except Exception as error:
+                candle_error = error
+
             with LOCK:
                 if S['symbol'] == symbol:
-                    S['strategy_signal'] = signal
-                    S['strategy_data_ready'] = True
+                    if signal is not None:
+                        S['strategy_signal'] = signal
+                        S['strategy_data_ready'] = True
+                    else:
+                        S['strategy_data_ready'] = False
+                    # Keep managing open positions even if the candle endpoint fails.
                     tick(price)
-                    S['error'] = ''
+                    S['error'] = ('Strategy candle feed unavailable: ' + type(candle_error).__name__
+                                  if candle_error else '')
         except PaperStorageError as e:
             with LOCK:
                 S['error'] = str(e)
