@@ -4,6 +4,7 @@ from http.client import HTTPConnection
 from threading import Thread
 from unittest.mock import Mock, patch
 import cc_binance_demo_v2 as m
+from test_cc_strategy import ClosedCandleStrategyTests
 class DemoTests(unittest.TestCase):
  def setUp(self):
   m.pending_close=None
