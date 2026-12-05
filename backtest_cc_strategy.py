@@ -18,7 +18,7 @@ from cc_strategy import evaluate_closed_candles, MIN_CANDLES
 BASE = "https://data.binance.vision/data/futures/um"
 INTERVAL = "5m"
 DAYS = int(os.getenv("BACKTEST_DAYS", "90"))
-SYMBOLS = ("SOLUSDT", "BSBUSDT")
+SYMBOLS = ("BTCUSDT", "SOLUSDT", "ETHUSDT", "BNBUSDT")
 LEVERAGE = 3
 NOTIONAL = 10.0 * LEVERAGE
 FEE_RATE = 0.0005
