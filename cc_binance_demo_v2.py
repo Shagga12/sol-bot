@@ -93,9 +93,6 @@ def automatic_entry_status(now):
         return {'phase': 'waiting_for_price'}
     if S['balance'] < 10:
         return {'phase': 'insufficient_balance'}
-    history = S['history']
-    if len(history) <= SIGNAL_SAMPLE_COUNT:
-        return {'phase': 'warming_up', 'samples': len(history), 'required': SIGNAL_SAMPLE_COUNT}
     seconds_remaining = math.ceil(S.get('next_entry_at', 0) - now)
     if seconds_remaining > 0:
         return {'phase': 'cooldown', 'seconds_remaining': seconds_remaining}
@@ -108,6 +105,9 @@ def automatic_entry_status(now):
                     'metrics': signal.get('metrics', {})}
         return {'phase': 'signal_ready', 'direction': signal['direction'],
                 'candle_id': signal.get('candle_id'), 'metrics': signal.get('metrics', {})}
+    history = S['history']
+    if len(history) <= SIGNAL_SAMPLE_COUNT:
+        return {'phase': 'warming_up', 'samples': len(history), 'required': SIGNAL_SAMPLE_COUNT}
     fast = sum(history[-5:]) / 5
     slow = sum(history[-SIGNAL_SAMPLE_COUNT:]) / SIGNAL_SAMPLE_COUNT
     spread = fast / slow - 1
