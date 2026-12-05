@@ -121,15 +121,20 @@ def evaluate_period(candles, start, end, label):
         if position:
             direction = position["direction"]
             entry = position["entry"]
-            favorable_high = (candle["high"] / entry - 1) * direction
-            favorable_low = (candle["low"] / entry - 1) * direction
-            position["peak"] = max(position["peak"], favorable_high)
+            # Longs profit on highs and lose on lows; shorts are the reverse.
+            favorable = ((candle["high"] - entry) / entry if direction == 1
+                         else (entry - candle["low"]) / entry)
+            adverse = ((candle["low"] - entry) / entry if direction == 1
+                       else (entry - candle["high"]) / entry)
+            # Use only the trailing peak established by PRIOR candles. This avoids
+            # assuming the favorable extreme happened before the adverse extreme
+            # inside the same 5m candle.
             stop_level = -STOP_LOSS
             if position["peak"] >= TRAIL_ACTIVATION:
                 stop_level = max(stop_level, position["peak"] - TRAIL_DISTANCE)
-            # Conservative ordering: if stop and target both touched, stop wins.
-            stop_hit = favorable_low <= stop_level
-            target_hit = favorable_high >= TAKE_PROFIT
+            # Conservative ordering: stop wins if stop and target are both touched.
+            stop_hit = adverse <= stop_level
+            target_hit = favorable >= TAKE_PROFIT
             exit_price = None
             reason = None
             if stop_hit:
@@ -157,6 +162,9 @@ def evaluate_period(candles, start, end, label):
                 position = None
                 next_entry = i + (LOSS_COOLDOWN_BARS if net < 0 else ENTRY_INTERVAL_BARS)
                 continue
+            # Update trailing peak only after this candle's exits have been
+            # evaluated; a newly activated trail can trigger from the next bar.
+            position["peak"] = max(position["peak"], favorable)
             # Open position remains; do not re-enter.
             continue
         if i < next_entry:
@@ -227,9 +235,11 @@ def main():
         # Test segment includes prior candles only as indicator warm-up.
         train_trades, train_open = evaluate_period(candles, MIN_CANDLES, split, symbol)
         test_trades, test_open = evaluate_period(candles, split, len(candles) - 1, symbol)
-        all_trades = train_trades + test_trades
-        for t in all_trades:
-            t["period"] = "train" if t in train_trades else "test"
+        for t in train_trades:
+            t["period"] = "train"
+            combined_csv.append(t)
+        for t in test_trades:
+            t["period"] = "test"
             combined_csv.append(t)
         all_results["symbols"][symbol] = {
             "candles": len(candles),
