@@ -18,13 +18,16 @@ ENTRY_INTERVAL_SECONDS=900
 LOSS_COOLDOWN_SECONDS = 1800
 MAX_QUOTE_AGE_SECONDS = 45
 SIGNAL_SAMPLE_COUNT = 20
-SIGNAL_THRESHOLD = .001
+SIGNAL_THRESHOLD = .0015
+SIGNAL_CONFIRMATION_TICKS = 3
 ESTIMATED_FEE_RATE = .0005
 ESTIMATED_SLIPPAGE_RATE = .0002
 ledger = None
 order_journal = None
 state_version = None
 pending_close = None
+signal_candidate = 0
+signal_confirmations = 0
 
 
 class PaperStorageError(Exception):
@@ -86,7 +89,7 @@ def automatic_entry_status(now):
     if S['balance'] < 10:
         return {'phase': 'insufficient_balance'}
     history = S['history']
-    if len(history) < SIGNAL_SAMPLE_COUNT:
+    if len(history) <= SIGNAL_SAMPLE_COUNT:
         return {'phase': 'warming_up', 'samples': len(history), 'required': SIGNAL_SAMPLE_COUNT}
     seconds_remaining = math.ceil(S.get('next_entry_at', 0) - now)
     if seconds_remaining > 0:
@@ -94,10 +97,18 @@ def automatic_entry_status(now):
     fast = sum(history[-5:]) / 5
     slow = sum(history[-SIGNAL_SAMPLE_COUNT:]) / SIGNAL_SAMPLE_COUNT
     spread = fast / slow - 1
-    if abs(spread) <= SIGNAL_THRESHOLD:
+    direction = 1 if spread > 0 else -1
+    recent = history[-5:]
+    aligned_moves = sum(1 for previous, current in zip(recent, recent[1:])
+                        if direction * (current - previous) > 0)
+    price_vs_slow = S['price'] / slow - 1
+    trend_aligned = direction * price_vs_slow > 0
+    if abs(spread) <= SIGNAL_THRESHOLD or not trend_aligned or aligned_moves < 3:
         return {'phase': 'waiting_for_signal', 'spread_pct': spread * 100,
-                'threshold_pct': SIGNAL_THRESHOLD * 100}
-    return {'phase': 'signal_ready', 'direction': 1 if spread > 0 else -1}
+                'threshold_pct': SIGNAL_THRESHOLD * 100,
+                'aligned_moves': aligned_moves, 'trend_aligned': trend_aligned}
+    return {'phase': 'signal_ready', 'direction': direction,
+            'aligned_moves': aligned_moves, 'trend_aligned': trend_aligned}
 
 
 def paper_pnl(position, price):
@@ -135,6 +146,7 @@ def close_position(price):
 
 
 def tick(price):
+    global signal_candidate, signal_confirmations
     s=S
     s['price']=price
     s['last_quote_at'] = time.monotonic()
@@ -152,9 +164,25 @@ def tick(price):
     elif s['running']:
         status = automatic_entry_status(time.time())
         if status['phase'] == 'signal_ready':
-            open_position(price, status['direction'], s['leverage'], source='automatic')
-            side = 'long' if status['direction'] == 1 else 'short'
-            print(f'Automatic paper entry: {s["symbol"]} {side} at {price}', flush=True)
+            direction = status['direction']
+            if signal_candidate == direction:
+                signal_confirmations += 1
+            else:
+                signal_candidate = direction
+                signal_confirmations = 1
+            if signal_confirmations >= SIGNAL_CONFIRMATION_TICKS:
+                open_position(price, direction, s['leverage'], source='automatic')
+                side = 'long' if direction == 1 else 'short'
+                print(f'Automatic paper entry: {s["symbol"]} {side} at {price} '
+                      f'after {signal_confirmations} confirmed signals', flush=True)
+                signal_candidate = 0
+                signal_confirmations = 0
+        else:
+            signal_candidate = 0
+            signal_confirmations = 0
+    else:
+        signal_candidate = 0
+        signal_confirmations = 0
 def worker():
     while True:
         with LOCK: symbol=S['symbol']

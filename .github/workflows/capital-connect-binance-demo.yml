@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - capital-connect-binance-demo-api
+      - capital-connect-strategy-review
   pull_request:
     branches:
       - capital-connect-binance-demo-v2
