@@ -9,11 +9,12 @@ import base64
 from cc_demo_ledger import PaperLedger, PaperStateConflict
 from cc_binance_demo_client import BinanceDemoClient, BinanceDemoError
 from cc_binance_order_journal import BinanceOrderJournal, DuplicateOrderError
+from cc_strategy import evaluate_closed_candles
 
 LOCK=threading.RLock()
 STARTING_BALANCE = 1000.
-DEFAULT_STATE = dict(running=False, symbol='SOLUSDT', leverage=3, position=None, next_entry_at=0)
-S = dict(DEFAULT_STATE, price=None, balance=STARTING_BALANCE, trades=[], error='', history=[], pnl=None)
+DEFAULT_STATE = dict(running=False, symbol='SOLUSDT', leverage=3, position=None, next_entry_at=0, last_signal_candle=0)
+S = dict(DEFAULT_STATE, price=None, balance=STARTING_BALANCE, trades=[], error='', history=[], pnl=None, strategy_required=False, strategy_data_ready=False, strategy_signal=None)
 ENTRY_INTERVAL_SECONDS=900
 LOSS_COOLDOWN_SECONDS = 1800
 MAX_QUOTE_AGE_SECONDS = 45
@@ -43,6 +44,7 @@ def restore_ledger(store):
     S.update(state, balance=STARTING_BALANCE + realized_pnl, trades=trades,
              pnl=None, price=None, history=[])
     S.pop('last_quote_at', None)
+    S.update(strategy_required=False, strategy_data_ready=False, strategy_signal=None)
     print(f'PAPER_DB_AUDIT closed_trades={len(trades)} '
           f'realized_pnl_usdt={realized_pnl:.4f} '
           f'demo_balance_usdt={S["balance"]:.4f} '
@@ -67,10 +69,13 @@ def save_state(changes, closed_trade=None, version=None):
     S.update(state)
 
 
-def open_position(price, direction, leverage, *, source='manual'):
+def open_position(price, direction, leverage, *, source='manual', signal_candle=None):
     position = dict(entry=price, direction=direction, notional=10*leverage, peak=0., source=source)
     next_entry_at = max(S.get('next_entry_at', 0), time.time() + ENTRY_INTERVAL_SECONDS)
-    save_state(dict(position=position, leverage=leverage, next_entry_at=next_entry_at))
+    changes = dict(position=position, leverage=leverage, next_entry_at=next_entry_at)
+    if signal_candle is not None:
+        changes['last_signal_candle'] = signal_candle
+    save_state(changes)
     _, costs = paper_pnl(position, price)
     S['pnl'] = -costs
 
@@ -88,12 +93,21 @@ def automatic_entry_status(now):
         return {'phase': 'waiting_for_price'}
     if S['balance'] < 10:
         return {'phase': 'insufficient_balance'}
-    history = S['history']
-    if len(history) <= SIGNAL_SAMPLE_COUNT:
-        return {'phase': 'warming_up', 'samples': len(history), 'required': SIGNAL_SAMPLE_COUNT}
     seconds_remaining = math.ceil(S.get('next_entry_at', 0) - now)
     if seconds_remaining > 0:
         return {'phase': 'cooldown', 'seconds_remaining': seconds_remaining}
+    if S.get('strategy_required'):
+        if not S.get('strategy_data_ready'):
+            return {'phase': 'waiting_for_candles'}
+        signal = S.get('strategy_signal') or {}
+        if signal.get('direction') not in (-1, 1):
+            return {'phase': 'waiting_for_signal', 'reason': signal.get('reason', 'no_confluence'),
+                    'metrics': signal.get('metrics', {})}
+        return {'phase': 'signal_ready', 'direction': signal['direction'],
+                'candle_id': signal.get('candle_id'), 'metrics': signal.get('metrics', {})}
+    history = S['history']
+    if len(history) <= SIGNAL_SAMPLE_COUNT:
+        return {'phase': 'warming_up', 'samples': len(history), 'required': SIGNAL_SAMPLE_COUNT}
     fast = sum(history[-5:]) / 5
     slow = sum(history[-SIGNAL_SAMPLE_COUNT:]) / SIGNAL_SAMPLE_COUNT
     spread = fast / slow - 1
@@ -165,36 +179,93 @@ def tick(price):
         status = automatic_entry_status(time.time())
         if status['phase'] == 'signal_ready':
             direction = status['direction']
-            if signal_candidate == direction:
-                signal_confirmations += 1
+            candle_id = status.get('candle_id')
+            if s.get('strategy_required'):
+                if candle_id and candle_id != s.get('last_signal_candle'):
+                    open_position(price, direction, s['leverage'], source='automatic',
+                                  signal_candle=candle_id)
+                    side = 'long' if direction == 1 else 'short'
+                    print(f'Automatic paper entry: {s["symbol"]} {side} at {price} '
+                          f'on completed candle {candle_id}', flush=True)
             else:
-                signal_candidate = direction
-                signal_confirmations = 1
-            if signal_confirmations >= SIGNAL_CONFIRMATION_TICKS:
-                open_position(price, direction, s['leverage'], source='automatic')
-                side = 'long' if direction == 1 else 'short'
-                print(f'Automatic paper entry: {s["symbol"]} {side} at {price} '
-                      f'after {signal_confirmations} confirmed signals', flush=True)
-                signal_candidate = 0
-                signal_confirmations = 0
+                if signal_candidate == direction:
+                    signal_confirmations += 1
+                else:
+                    signal_candidate = direction
+                    signal_confirmations = 1
+                if signal_confirmations >= SIGNAL_CONFIRMATION_TICKS:
+                    open_position(price, direction, s['leverage'], source='automatic')
+                    side = 'long' if direction == 1 else 'short'
+                    print(f'Automatic paper entry: {s["symbol"]} {side} at {price} '
+                          f'after {signal_confirmations} confirmed signals', flush=True)
+                    signal_candidate = 0
+                    signal_confirmations = 0
         else:
             signal_candidate = 0
             signal_confirmations = 0
     else:
         signal_candidate = 0
         signal_confirmations = 0
+
+
+def fetch_closed_candles(symbol):
+    url = ('https://demo-fapi.binance.com/fapi/v1/klines?symbol=' + symbol
+           + '&interval=5m&limit=80')
+    with urllib.request.urlopen(url, timeout=10) as response:
+        rows = json.load(response)
+    now_ms = int(time.time() * 1000)
+    candles = []
+    for row in rows:
+        close_time = int(row[6])
+        if close_time >= now_ms:
+            continue
+        candles.append(dict(high=float(row[2]), low=float(row[3]),
+                            close=float(row[4]), volume=float(row[5]),
+                            close_time=close_time))
+    return candles
+
+
 def worker():
     while True:
-        with LOCK: symbol=S['symbol']
+        with LOCK:
+            symbol = S['symbol']
+            S['strategy_required'] = True
+            S['strategy_data_ready'] = False
         try:
-            with urllib.request.urlopen('https://demo-fapi.binance.com/fapi/v1/ticker/price?symbol='+symbol,timeout=10) as r: price=float(json.load(r)['price'])
-            if not 0<price<float('inf'): raise ValueError('invalid price')
+            with urllib.request.urlopen('https://demo-fapi.binance.com/fapi/v1/ticker/price?symbol='+symbol,timeout=10) as r:
+                price = float(json.load(r)['price'])
+            if not 0 < price < float('inf'):
+                raise ValueError('invalid price')
+
+            signal = None
+            candle_error = None
+            try:
+                candles = fetch_closed_candles(symbol)
+                if not candles:
+                    raise ValueError('no completed candles')
+                signal = evaluate_closed_candles(candles)
+                signal['candle_id'] = candles[-1]['close_time']
+            except Exception as error:
+                candle_error = error
+
             with LOCK:
-                if S['symbol']==symbol: tick(price); S['error']=''
+                if S['symbol'] == symbol:
+                    if signal is not None:
+                        S['strategy_signal'] = signal
+                        S['strategy_data_ready'] = True
+                    else:
+                        S['strategy_data_ready'] = False
+                    # Keep managing open positions even if the candle endpoint fails.
+                    tick(price)
+                    S['error'] = ('Strategy candle feed unavailable: ' + type(candle_error).__name__
+                                  if candle_error else '')
         except PaperStorageError as e:
-            with LOCK: S['error']=str(e)
+            with LOCK:
+                S['error'] = str(e)
         except Exception as e:
-            with LOCK: S['error']='Demo market feed unavailable: '+type(e).__name__
+            with LOCK:
+                S['strategy_data_ready'] = False
+                S['error'] = 'Demo market feed unavailable: ' + type(e).__name__
         time.sleep(15)
 PAGE='''<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{background:#10151d;color:#e9edf4;font:16px system-ui;margin:24px}section{background:#1b2430;padding:20px;border-radius:12px;margin:12px 0}button,select,input{padding:12px;margin:5px;background:#263443;color:white;border:1px solid #526174;border-radius:6px}button{background:#087d55}button.stop{background:#a52e40}button:disabled{opacity:.55}pre{white-space:pre-wrap}canvas{width:100%;height:180px}</style><h1>Capital Connect</h1><p>BINANCE FUTURES • PAPER DEMO • NO REAL ORDERS</p><section><select id="pair"><option>SOLUSDT</option><option>BSBUSDT</option></select><label>Leverage <input id="lev" type="number" min="1" max="20" value="3"></label><button onclick="cmd('apply')">Apply Settings</button><button onclick="cmd('start')">Start</button><button class="stop" onclick="cmd('stop')">Stop</button><p>Apply Settings saves pair and leverage without starting automatic entries. Start enables automatic entries.</p><p>1% stop loss · 4% take profit · 0.5% trailing after 1% gain</p></section><section><h2 id="bot-status" role="status">Checking bot status…</h2><p id="entry-status"></p><p>Automatic entries pause for 30 minutes after a paper loss.</p><h2 id="price"></h2><canvas id="chart" width="600" height="180"></canvas><p id="bal"></p><p id="pnl"></p><p id="realized-pnl"></p><p>Paper estimates use 0.05% fees and 0.02% slippage per side. Futures funding is excluded.</p><p id="err" role="alert"></p></section><section><h3>Position and trade history</h3><p id="position"></p><button id="open-long" onclick="cmd('long')" disabled>Open paper long</button><button id="open-short" class="stop" onclick="cmd('short')" disabled>Open paper short</button><button id="close-position" class="stop" onclick="cmd('close')" disabled>Close paper position</button><p id="manual-settings"></p><h4>Closed paper trades</h4><div id="trades"></div></section><script>
 const pair = document.getElementById('pair');
@@ -254,6 +325,7 @@ function describeEntry(entry) {
     switch (entry.phase) {
         case 'position_open': return 'Paper position open.';
         case 'waiting_for_price': return 'Waiting for a fresh demo price.';
+        case 'waiting_for_candles': return 'Waiting for completed 5-minute Binance Futures candles.';
         case 'insufficient_balance': return 'Paper balance is below the 10 USDT needed for an entry.';
         case 'warming_up': return 'Collecting prices (' + entry.samples + '/' + entry.required + ') before checking for a signal.';
         case 'cooldown': {
@@ -262,8 +334,7 @@ function describeEntry(entry) {
             return 'Next automatic entry eligible in ' + minutes + ':' + seconds + '.';
         }
         case 'waiting_for_signal':
-            return 'Waiting for a signal. Moving-average gap: ' + Math.abs(entry.spread_pct).toFixed(3)
-                + '%. Entry requires more than ' + entry.threshold_pct.toFixed(3) + '%.';
+            return 'Waiting for strategy confirmation (' + (entry.reason || 'no confluence') + ').';
         case 'signal_ready': return 'Entry signal detected. Checking at the next price update.';
         default: return '';
     }

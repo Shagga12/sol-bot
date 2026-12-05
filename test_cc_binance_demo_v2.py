@@ -4,6 +4,7 @@ from http.client import HTTPConnection
 from threading import Thread
 from unittest.mock import Mock, patch
 import cc_binance_demo_v2 as m
+from test_cc_strategy import ClosedCandleStrategyTests
 class DemoTests(unittest.TestCase):
  def setUp(self):
   m.pending_close=None
@@ -14,7 +15,7 @@ class DemoTests(unittest.TestCase):
   self.addCleanup(setattr,m,'state_version',None)
   m.S.pop('next_entry_at',None)
   m.S.pop('last_quote_at',None)
-  m.S.update(running=False,symbol='SOLUSDT',leverage=3,price=None,position=None,balance=1000.,trades=[],error='',history=[],pnl=0.)
+  m.S.update(running=False,symbol='SOLUSDT',leverage=3,price=None,position=None,balance=1000.,trades=[],error='',history=[],pnl=0.,strategy_required=False,strategy_data_ready=False,strategy_signal=None,last_signal_candle=0)
  def position(self,d=1):
   m.S['position']=dict(entry=100.,direction=d,notional=30.,peak=0.)
  def test_stop(self):
@@ -32,6 +33,33 @@ class DemoTests(unittest.TestCase):
   m.S['running']=True
   for p in range(100,123):m.tick(p)
   self.assertIsNotNone(m.S['position'])
+
+ def test_closed_candle_signal_bypasses_old_tick_warmup(self):
+  m.S.update(running=True, strategy_required=True, strategy_data_ready=True,
+             strategy_signal={'direction':-1,'candle_id':12345,'metrics':{}},
+             price=100., last_quote_at=m.time.monotonic(), history=[])
+  status=m.automatic_entry_status(m.time.time())
+  self.assertEqual(status['phase'],'signal_ready')
+  self.assertEqual(status['direction'],-1)
+
+ def test_automatic_entry_uses_one_completed_candle_signal_once(self):
+  m.S.update(running=True, strategy_required=True, strategy_data_ready=True,
+             strategy_signal={'direction':1,'candle_id':12345,'metrics':{}},
+             history=[])
+  m.tick(100.)
+  self.assertIsNotNone(m.S['position'])
+  self.assertEqual(m.S['position']['direction'],1)
+  self.assertEqual(m.S['last_signal_candle'],12345)
+  first_position=m.S['position']
+  m.tick(100.1)
+  self.assertEqual(m.S['position'],first_position)
+
+ def test_strategy_mode_fails_closed_when_candle_feed_is_unavailable(self):
+  m.S.update(running=True, strategy_required=True, strategy_data_ready=False,
+             strategy_signal=None, history=[])
+  m.tick(100.)
+  self.assertIsNone(m.S['position'])
+  self.assertEqual(m.automatic_entry_status(m.time.time())['phase'],'waiting_for_candles')
  def test_entry_requires_three_confirmed_signals(self):
   m.S['running']=True
   for p in range(100,120):m.tick(p)
