@@ -5,11 +5,13 @@ on:
     paths:
       - "backtest_cc_strategy.py"
       - "cc_strategy.py"
+      - "tune_cc_shorts.py"
       - ".github/workflows/capital-connect-backtest.yml"
   pull_request:
     paths:
       - "backtest_cc_strategy.py"
       - "cc_strategy.py"
+      - "tune_cc_shorts.py"
       - ".github/workflows/capital-connect-backtest.yml"
   workflow_dispatch:
 permissions:
@@ -26,6 +28,8 @@ jobs:
           python-version: "3.12"
       - name: Run historical market-data backtest
         run: python backtest_cc_strategy.py
+      - name: Tune ETH and BNB short filters on training data only
+        run: python tune_cc_shorts.py | tee backtest-results/short-tuning.json
       - name: Upload backtest report
         uses: actions/upload-artifact@v4
         with:
