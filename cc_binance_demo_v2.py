@@ -89,7 +89,7 @@ def automatic_entry_status(now):
     if S['balance'] < 10:
         return {'phase': 'insufficient_balance'}
     history = S['history']
-    if len(history) < SIGNAL_SAMPLE_COUNT:
+    if len(history) <= SIGNAL_SAMPLE_COUNT:
         return {'phase': 'warming_up', 'samples': len(history), 'required': SIGNAL_SAMPLE_COUNT}
     seconds_remaining = math.ceil(S.get('next_entry_at', 0) - now)
     if seconds_remaining > 0:
