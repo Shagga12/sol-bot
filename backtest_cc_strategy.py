@@ -158,7 +158,7 @@ def confirmed_direction(candles, index, htf15, count15, htf60, count60):
         return direction
     return 0
 
-def evaluate_period(candles, start, end, label, use_htf=False, htf_data=None):
+def evaluate_period(candles, start, end, label, use_htf=False, htf_data=None, side_filter=None):
     trades = []
     position = None
     next_entry = start
@@ -224,6 +224,10 @@ def evaluate_period(candles, start, end, label, use_htf=False, htf_data=None):
             signal = evaluate_closed_candles(candles[max(0, i - 79):i + 1])
             direction = signal.get("direction", 0)
         if direction not in (-1, 1):
+            continue
+        if side_filter == "long" and direction != 1:
+            continue
+        if side_filter == "short" and direction != -1:
             continue
         position = {
             "direction": direction, "entry": next_bar["open"],
@@ -294,6 +298,17 @@ def main():
             candles, MIN_CANDLES, split, symbol, use_htf=True, htf_data=htf_data)
         filtered_test, filtered_test_open = evaluate_period(
             candles, split, len(candles) - 1, symbol, use_htf=True, htf_data=htf_data)
+        directional = {}
+        for side in ("long", "short"):
+            side_train, side_train_open = evaluate_period(
+                candles, MIN_CANDLES, split, symbol, side_filter=side)
+            side_test, side_test_open = evaluate_period(
+                candles, split, len(candles) - 1, symbol, side_filter=side)
+            directional[side] = {
+                "train": metrics(side_train), "test": metrics(side_test),
+                "open_at_train_end_excluded": side_train_open,
+                "open_at_test_end_excluded": side_test_open,
+            }
         for t in train_trades:
             t["period"] = "train"
             combined_csv.append(t)
@@ -309,6 +324,7 @@ def main():
                 "open_at_train_end_excluded": train_open,
                 "open_at_test_end_excluded": test_open,
             },
+            "baseline_by_direction": directional,
             "higher_timeframe_confirmed": {
                 "confirmation": "completed 15m and 1h signals must agree with 5m",
                 "train": metrics(filtered_train), "test": metrics(filtered_test),
