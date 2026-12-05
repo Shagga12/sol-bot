@@ -196,7 +196,7 @@ def worker():
         except Exception as e:
             with LOCK: S['error']='Demo market feed unavailable: '+type(e).__name__
         time.sleep(15)
-PAGE='''<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{background:#10151d;color:#e9edf4;font:16px system-ui;margin:24px}section{background:#1b2430;padding:20px;border-radius:12px;margin:12px 0}button,select,input{padding:12px;margin:5px;background:#263443;color:white;border:1px solid #526174;border-radius:6px}button{background:#087d55}button.stop{background:#a52e40}button:disabled{opacity:.55}pre{white-space:pre-wrap}canvas{width:100%;height:180px}</style><h1>Capital Connect</h1><p>BINANCE FUTURES • PAPER DEMO • NO REAL ORDERS</p><section><select id="pair"><option>SOLUSDT</option><option>BSBUSDT</option></select><label>Leverage <input id="lev" type="number" min="1" max="20" value="3"></label><button onclick="cmd('start')">Start</button><button class="stop" onclick="cmd('stop')">Stop</button><p>Pair and leverage apply when you press Start. Stop pauses new entries.</p><p>1% stop loss · 4% take profit · 0.5% trailing after 1% gain</p></section><section><h2 id="bot-status" role="status">Checking bot status…</h2><p id="entry-status"></p><p>Automatic entries pause for 30 minutes after a paper loss.</p><h2 id="price"></h2><canvas id="chart" width="600" height="180"></canvas><p id="bal"></p><p id="pnl"></p><p id="realized-pnl"></p><p>Paper estimates use 0.05% fees and 0.02% slippage per side. Futures funding is excluded.</p><p id="err" role="alert"></p></section><section><h3>Position and trade history</h3><p id="position"></p><button id="open-long" onclick="cmd('long')" disabled>Open paper long</button><button id="open-short" class="stop" onclick="cmd('short')" disabled>Open paper short</button><button id="close-position" class="stop" onclick="cmd('close')" disabled>Close paper position</button><p id="manual-settings"></p><h4>Closed paper trades</h4><div id="trades"></div></section><script>
+PAGE='''<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{background:#10151d;color:#e9edf4;font:16px system-ui;margin:24px}section{background:#1b2430;padding:20px;border-radius:12px;margin:12px 0}button,select,input{padding:12px;margin:5px;background:#263443;color:white;border:1px solid #526174;border-radius:6px}button{background:#087d55}button.stop{background:#a52e40}button:disabled{opacity:.55}pre{white-space:pre-wrap}canvas{width:100%;height:180px}</style><h1>Capital Connect</h1><p>BINANCE FUTURES • PAPER DEMO • NO REAL ORDERS</p><section><select id="pair"><option>SOLUSDT</option><option>BSBUSDT</option></select><label>Leverage <input id="lev" type="number" min="1" max="20" value="3"></label><button onclick="cmd('apply')">Apply Settings</button><button onclick="cmd('start')">Start</button><button class="stop" onclick="cmd('stop')">Stop</button><p>Apply Settings saves pair and leverage without starting automatic entries. Start enables automatic entries.</p><p>1% stop loss · 4% take profit · 0.5% trailing after 1% gain</p></section><section><h2 id="bot-status" role="status">Checking bot status…</h2><p id="entry-status"></p><p>Automatic entries pause for 30 minutes after a paper loss.</p><h2 id="price"></h2><canvas id="chart" width="600" height="180"></canvas><p id="bal"></p><p id="pnl"></p><p id="realized-pnl"></p><p>Paper estimates use 0.05% fees and 0.02% slippage per side. Futures funding is excluded.</p><p id="err" role="alert"></p></section><section><h3>Position and trade history</h3><p id="position"></p><button id="open-long" onclick="cmd('long')" disabled>Open paper long</button><button id="open-short" class="stop" onclick="cmd('short')" disabled>Open paper short</button><button id="close-position" class="stop" onclick="cmd('close')" disabled>Close paper position</button><p id="manual-settings"></p><h4>Closed paper trades</h4><div id="trades"></div></section><script>
 const pair = document.getElementById('pair');
 const leverage = document.getElementById('lev');
 const botStatus = document.getElementById('bot-status');
@@ -227,7 +227,7 @@ async function cmd(action) {
     refreshVersion++;
     controlError = '';
     controlButtons.forEach(button => button.disabled = true);
-    botStatus.textContent = {start: 'Starting…', stop: 'Stopping…', close: 'Closing paper position…', long: 'Opening paper position…', short: 'Opening paper position…'}[action];
+    botStatus.textContent = {apply: 'Saving settings…', start: 'Starting…', stop: 'Stopping…', close: 'Closing paper position…', long: 'Opening paper position…', short: 'Opening paper position…'}[action];
     try {
         const response = await fetch('/control', {
             method: 'POST',
@@ -499,6 +499,16 @@ class Handler(BaseHTTPRequestHandler):
             a=json.loads(self.rfile.read(n))
             with LOCK:
                 if a['action']=='stop': save_state(dict(running=False))
+                elif a['action']=='apply':
+                    symbol=a['symbol']; lev=int(a['leverage'])
+                    if symbol not in ('SOLUSDT','BSBUSDT') or not 1<=lev<=20: raise ValueError()
+                    if S['position'] and (symbol!=S['symbol'] or lev!=S['leverage']):
+                        return self.reply('Close the open paper position before changing pair or leverage','text/plain',409)
+                    previous_symbol=S['symbol']
+                    save_state(dict(symbol=symbol, leverage=lev, running=False))
+                    if symbol!=previous_symbol:
+                        S['history']=[]; S['price']=None
+                        S.pop('last_quote_at', None)
                 elif a['action']=='start':
                     symbol=a['symbol']; lev=int(a['leverage'])
                     if symbol not in ('SOLUSDT','BSBUSDT') or not 1<=lev<=20: raise ValueError()

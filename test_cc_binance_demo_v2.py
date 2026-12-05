@@ -214,6 +214,50 @@ class DemoTests(unittest.TestCase):
     server.shutdown()
     thread.join()
 
+
+ def test_apply_settings_saves_leverage_without_starting_bot(self):
+  store=Mock()
+  with m.ThreadingHTTPServer(('127.0.0.1',0),m.Handler) as server:
+   thread=Thread(target=server.serve_forever,daemon=True);thread.start()
+   try:
+    with patch.dict(m.os.environ,{'CC_DEMO_PASSWORD':'test-password'}),patch.object(m,'ledger',store):
+     auth='Basic '+b64encode(b'admin:test-password').decode()
+     conn=HTTPConnection(*server.server_address,timeout=2)
+     try:
+      conn.request('POST','/control',m.json.dumps({'action':'apply','symbol':'SOLUSDT','leverage':5}),
+                   {'Authorization':auth,'Content-Type':'application/json'})
+      response=conn.getresponse();body=response.read()
+      self.assertEqual(response.status,200,body)
+      self.assertFalse(m.S['running'])
+      self.assertEqual(m.S['symbol'],'SOLUSDT')
+      self.assertEqual(m.S['leverage'],5)
+      saved_state=store.save.call_args.args[2]
+      self.assertFalse(saved_state['running'])
+      self.assertEqual(saved_state['leverage'],5)
+     finally: conn.close()
+   finally:
+    server.shutdown();thread.join()
+
+ def test_apply_settings_refuses_changes_with_open_position(self):
+  self.position()
+  with m.ThreadingHTTPServer(('127.0.0.1',0),m.Handler) as server:
+   thread=Thread(target=server.serve_forever,daemon=True);thread.start()
+   try:
+    with patch.dict(m.os.environ,{'CC_DEMO_PASSWORD':'test-password'}):
+     auth='Basic '+b64encode(b'admin:test-password').decode()
+     conn=HTTPConnection(*server.server_address,timeout=2)
+     try:
+      conn.request('POST','/control',m.json.dumps({'action':'apply','symbol':'SOLUSDT','leverage':5}),
+                   {'Authorization':auth,'Content-Type':'application/json'})
+      response=conn.getresponse();response.read()
+      self.assertEqual(response.status,409)
+      self.assertEqual(m.S['leverage'],3)
+      self.assertIsNotNone(m.S['position'])
+      self.assertFalse(m.S['running'])
+     finally: conn.close()
+   finally:
+    server.shutdown();thread.join()
+
 if __name__=='__main__':unittest.main()
 
 from unittest.mock import patch
