@@ -11,7 +11,6 @@ import time
 import urllib.request
 import zipfile
 import io
-import calendar
 from datetime import datetime, timezone, timedelta
 
 from cc_strategy import evaluate_closed_candles, MIN_CANDLES
@@ -31,6 +30,7 @@ TRAIL_DISTANCE = 0.005
 ENTRY_INTERVAL_BARS = 3  # 15 minutes
 LOSS_COOLDOWN_BARS = 6   # 30 minutes
 TRAIN_FRACTION = 0.70
+FIVE_MINUTES_MS = 5 * 60 * 1000
 
 
 def fetch_candles(symbol, days):
@@ -110,7 +110,55 @@ def fetch_candles(symbol, days):
     return [unique[k] for k in sorted(unique)]
 
 
-def evaluate_period(candles, start, end, label):
+
+def build_completed_timeframe(candles, factor):
+    """Return higher-timeframe candles available after each 5m candle closes.
+
+    Buckets are aligned to UTC epoch boundaries. Incomplete buckets are never
+    exposed to the strategy, preventing higher-timeframe look-ahead.
+    """
+    aggregated = []
+    completed_count = [0] * len(candles)
+    buckets = {}
+    expected_ms = factor * FIVE_MINUTES_MS
+    for index, candle in enumerate(candles):
+        bucket_id = candle["open_time"] // expected_ms
+        bucket = buckets.setdefault(bucket_id, [])
+        bucket.append(candle)
+        if len(bucket) == factor:
+            first, last = bucket[0], bucket[-1]
+            contiguous = all(
+                bucket[j]["open_time"] - bucket[j - 1]["open_time"] == FIVE_MINUTES_MS
+                for j in range(1, factor)
+            )
+            if contiguous and last["close_time"] >= first["open_time"] + expected_ms - 1:
+                aggregated.append({
+                    "open_time": first["open_time"], "open": first["open"],
+                    "high": max(row["high"] for row in bucket),
+                    "low": min(row["low"] for row in bucket),
+                    "close": last["close"], "volume": sum(row["volume"] for row in bucket),
+                    "close_time": last["close_time"],
+                })
+        completed_count[index] = len(aggregated)
+    return aggregated, completed_count
+
+
+def confirmed_direction(candles, index, htf15, count15, htf60, count60):
+    """Require 5m entry signal to agree with completed 15m and 1h signals."""
+    signal = evaluate_closed_candles(candles[max(0, index - 79):index + 1])
+    direction = signal.get("direction", 0)
+    if direction not in (-1, 1):
+        return 0
+    n15, n60 = count15[index], count60[index]
+    if n15 < MIN_CANDLES or n60 < MIN_CANDLES:
+        return 0
+    signal15 = evaluate_closed_candles(htf15[:n15])
+    signal60 = evaluate_closed_candles(htf60[:n60])
+    if signal15.get("direction") == direction and signal60.get("direction") == direction:
+        return direction
+    return 0
+
+def evaluate_period(candles, start, end, label, use_htf=False, htf_data=None):
     trades = []
     position = None
     next_entry = start
@@ -169,8 +217,12 @@ def evaluate_period(candles, start, end, label):
             continue
         if i < next_entry:
             continue
-        signal = evaluate_closed_candles(candles[max(0, i - 79):i + 1])
-        direction = signal.get("direction", 0)
+        if use_htf:
+            htf15, count15, htf60, count60 = htf_data
+            direction = confirmed_direction(candles, i, htf15, count15, htf60, count60)
+        else:
+            signal = evaluate_closed_candles(candles[max(0, i - 79):i + 1])
+            direction = signal.get("direction", 0)
         if direction not in (-1, 1):
             continue
         position = {
@@ -235,6 +287,13 @@ def main():
         # Test segment includes prior candles only as indicator warm-up.
         train_trades, train_open = evaluate_period(candles, MIN_CANDLES, split, symbol)
         test_trades, test_open = evaluate_period(candles, split, len(candles) - 1, symbol)
+        htf15, count15 = build_completed_timeframe(candles, 3)
+        htf60, count60 = build_completed_timeframe(candles, 12)
+        htf_data = (htf15, count15, htf60, count60)
+        filtered_train, filtered_train_open = evaluate_period(
+            candles, MIN_CANDLES, split, symbol, use_htf=True, htf_data=htf_data)
+        filtered_test, filtered_test_open = evaluate_period(
+            candles, split, len(candles) - 1, symbol, use_htf=True, htf_data=htf_data)
         for t in train_trades:
             t["period"] = "train"
             combined_csv.append(t)
@@ -245,9 +304,17 @@ def main():
             "candles": len(candles),
             "from_utc": datetime.fromtimestamp(candles[0]["open_time"] / 1000, timezone.utc).isoformat(),
             "to_utc": datetime.fromtimestamp(candles[-1]["close_time"] / 1000, timezone.utc).isoformat(),
-            "train": metrics(train_trades), "test": metrics(test_trades),
-            "open_at_train_end_excluded": train_open,
-            "open_at_test_end_excluded": test_open,
+            "baseline": {
+                "train": metrics(train_trades), "test": metrics(test_trades),
+                "open_at_train_end_excluded": train_open,
+                "open_at_test_end_excluded": test_open,
+            },
+            "higher_timeframe_confirmed": {
+                "confirmation": "completed 15m and 1h signals must agree with 5m",
+                "train": metrics(filtered_train), "test": metrics(filtered_test),
+                "open_at_train_end_excluded": filtered_train_open,
+                "open_at_test_end_excluded": filtered_test_open,
+            },
         }
     os.makedirs("backtest-results", exist_ok=True)
     with open("backtest-results/summary.json", "w") as f:
