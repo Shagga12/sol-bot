@@ -53,7 +53,7 @@ class SnowballPaperTests(unittest.TestCase):
     def test_add_updates_weighted_average_and_exposure(self):
         proposal = {"add_notional": 10.0, "trigger_level": 0.01}
         updated = apply_snowball_add(self.long, 101.0, proposal)
-        expected = (100.0 * 100.0 + (10.0 / 101.0) * 101.0) / (100.0 + 10.0 / 101.0)
+        expected = (100.0 + (10.0 / 101.0) * 101.0) / (1.0 + 10.0 / 101.0)
         self.assertAlmostEqual(updated["entry"], expected)
         self.assertAlmostEqual(updated["notional"], 110.0)
         self.assertEqual(updated["snowball_adds"], 1)
