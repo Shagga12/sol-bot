@@ -70,7 +70,8 @@ def save_state(changes, closed_trade=None, version=None):
 
 
 def open_position(price, direction, leverage, *, source='manual', signal_candle=None):
-    position = dict(entry=price, direction=direction, notional=10*leverage, peak=0., source=source)
+    position = dict(entry=price, direction=direction, notional=10*leverage, peak=0., source=source,
+                     opened_at=time.time())
     next_entry_at = max(S.get('next_entry_at', 0), time.time() + ENTRY_INTERVAL_SECONDS)
     changes = dict(position=position, leverage=leverage, next_entry_at=next_entry_at)
     if signal_candle is not None:
@@ -137,14 +138,17 @@ def paper_pnl(position, price):
     return gross_pnl, fees + slippage
 
 
-def close_position(price):
+def close_position(price, reason='manual'):
     global pending_close
     if pending_close is None:
         position = S['position']
         gross_pnl, costs = paper_pnl(position, price)
         realized_pnl = gross_pnl - costs
+        closed_at = time.time()
         trade = dict(position, exit=price, pnl=round(realized_pnl, 4), symbol=S['symbol'],
-                     gross_pnl=round(gross_pnl, 4), estimated_costs=round(costs, 4), closed_at=time.time())
+                     gross_pnl=round(gross_pnl, 4), estimated_costs=round(costs, 4),
+                     exit_reason=reason, holding_seconds=round(max(0, closed_at - position.get('opened_at', closed_at)), 1),
+                     closed_at=closed_at)
         pending_close = (uuid4(), trade, realized_pnl)
 
     version, trade, realized_pnl = pending_close
@@ -171,8 +175,25 @@ def tick(price):
         peak=max(p['peak'],move)
         gross_pnl, costs = paper_pnl(p, price)
         s['pnl'] = gross_pnl - costs
-        if pending_close is not None or move<=-.01 or move>=.04 or (peak>=.01 and move<=peak-.005):
-            close_position(price)
+        exit_reason = None
+        if pending_close is not None:
+            exit_reason = 'retry_pending_close'
+        elif move <= -.01:
+            exit_reason = 'stop_loss'
+        elif move >= .04:
+            exit_reason = 'take_profit'
+        elif peak >= .01 and move <= peak-.005:
+            exit_reason = 'trailing_stop'
+        if exit_reason is not None:
+            close_position(price, reason=exit_reason)
+            trade = s['trades'][-1] if s['trades'] else {}
+            print('PAPER_TRADE_CLOSED ' + json.dumps({
+                'symbol': trade.get('symbol'), 'direction': 'long' if trade.get('direction') == 1 else 'short',
+                'entry': trade.get('entry'), 'exit': trade.get('exit'),
+                'gross_pnl_usdt': trade.get('gross_pnl'), 'estimated_costs_usdt': trade.get('estimated_costs'),
+                'net_pnl_usdt': trade.get('pnl'), 'exit_reason': trade.get('exit_reason'),
+                'holding_seconds': trade.get('holding_seconds')
+            }, sort_keys=True), flush=True)
         elif peak >= .01 and peak > p['peak']:
             save_state(dict(position=dict(p, peak=peak)))
     elif s['running']:
