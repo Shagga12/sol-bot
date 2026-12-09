@@ -35,6 +35,15 @@ class ClosedCandleStrategyTests(unittest.TestCase):
         rows[-1]["volume"] = 100.0
         self.assertEqual(evaluate_closed_candles(rows)["reason"], "volume_filter")
 
+    def test_flattening_trend_does_not_trigger_entry(self):
+        rows = candles_for_trend(1)
+        flat_close = rows[-13]["close"]
+        for row in rows[-12:]:
+            row.update(high=flat_close + 0.22, low=flat_close - 0.22,
+                       close=flat_close, volume=100.0)
+        rows[-1]["volume"] = 125.0
+        self.assertEqual(evaluate_closed_candles(rows)["direction"], 0)
+
     def test_flat_market_does_not_trigger_entry(self):
         rows = [{"high": 100.2, "low": 99.8, "close": 100.0,
                  "volume": 100.0} for _ in range(80)]
