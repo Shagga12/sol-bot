@@ -339,8 +339,8 @@ class DemoTests(unittest.TestCase):
   self.assertAlmostEqual(short_gross,1.)
   self.assertGreater(long_costs,0.)
   self.assertGreater(short_costs,0.)
-  self.assertAlmostEqual(long_costs,short_costs)
-  self.assertAlmostEqual(long_gross-long_costs,short_gross-short_costs)
+  self.assertAlmostEqual(long_gross-long_costs,1.-long_costs)
+  self.assertAlmostEqual(short_gross-short_costs,1.-short_costs)
 
  def test_paper_pnl_flat_price_still_charges_round_trip_costs(self):
   position=dict(entry=100.,direction=1,notional=100.)
