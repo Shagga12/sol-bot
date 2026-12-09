@@ -75,17 +75,23 @@ def evaluate_closed_candles(candles):
     ema_fast = _ema(closes, 9)
     ema_mid = _ema(closes, 21)
     ema_slow = _ema(closes, 50)
+    ema_mid_prior = _ema(closes[:-5], 21)
     rsi = _rsi(closes, 14)
     atr = _atr(normalized, 14)
     last_close = closes[-1]
     average_volume = sum(volumes[-21:-1]) / 20.0
     relative_volume = volumes[-1] / average_volume if average_volume > 0 else 0.0
     atr_pct = atr / last_close if atr is not None and last_close else 0.0
+    ema_mid_slope_pct = ((ema_mid / ema_mid_prior - 1.0) * 100.0
+                         if ema_mid is not None and ema_mid_prior else 0.0)
+    extension_atr = abs(last_close - ema_fast) / atr if atr and ema_fast is not None else 0.0
 
     metrics = {
         "ema_fast": ema_fast, "ema_mid": ema_mid, "ema_slow": ema_slow,
         "rsi": rsi, "atr_pct": atr_pct * 100.0,
         "relative_volume": relative_volume,
+        "ema_mid_slope_pct": ema_mid_slope_pct,
+        "extension_atr": extension_atr,
     }
     if not all(value is not None and isfinite(value)
                for value in metrics.values()):
@@ -97,13 +103,17 @@ def evaluate_closed_candles(candles):
                 "metrics": metrics}
     if relative_volume < 1.05:
         return {"direction": 0, "reason": "volume_filter", "metrics": metrics}
+    # Require the medium trend to be strengthening, not merely stacked, and
+    # avoid chasing entries that have already stretched far from the fast EMA.
+    if extension_atr > 1.8:
+        return {"direction": 0, "reason": "overextended_entry", "metrics": metrics}
 
     if (ema_fast > ema_mid > ema_slow and last_close > ema_fast
-            and 52.0 <= rsi <= 68.0):
+            and ema_mid_slope_pct >= 0.03 and 52.0 <= rsi <= 68.0):
         return {"direction": 1, "reason": "trend_momentum_volume_confirmed",
                 "metrics": metrics}
     if (ema_fast < ema_mid < ema_slow and last_close < ema_fast
-            and 32.0 <= rsi <= 48.0):
+            and ema_mid_slope_pct <= -0.03 and 32.0 <= rsi <= 48.0):
         return {"direction": -1, "reason": "trend_momentum_volume_confirmed",
                 "metrics": metrics}
     return {"direction": 0, "reason": "no_confluence", "metrics": metrics}
