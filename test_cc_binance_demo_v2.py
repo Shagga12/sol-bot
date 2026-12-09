@@ -329,6 +329,34 @@ class DemoTests(unittest.TestCase):
    finally:
     server.shutdown();thread.join()
 
+
+ def test_paper_pnl_long_and_short_are_net_of_estimated_fees_and_slippage(self):
+  long_position=dict(entry=100.,direction=1,notional=100.)
+  short_position=dict(entry=100.,direction=-1,notional=100.)
+  long_gross,long_costs=m.paper_pnl(long_position,101.)
+  short_gross,short_costs=m.paper_pnl(short_position,99.)
+  self.assertAlmostEqual(long_gross,1.)
+  self.assertAlmostEqual(short_gross,1.)
+  self.assertGreater(long_costs,0.)
+  self.assertGreater(short_costs,0.)
+  self.assertAlmostEqual(long_gross-long_costs,1.-long_costs)
+  self.assertAlmostEqual(short_gross-short_costs,1.-short_costs)
+
+ def test_paper_pnl_flat_price_still_charges_round_trip_costs(self):
+  position=dict(entry=100.,direction=1,notional=100.)
+  gross,costs=m.paper_pnl(position,100.)
+  self.assertAlmostEqual(gross,0.)
+  self.assertGreater(costs,0.)
+  self.assertAlmostEqual(gross-costs,-costs)
+
+ def test_close_trade_net_pnl_matches_gross_less_recorded_costs(self):
+  self.position()
+  m.tick(105.)
+  trade=m.S['trades'][-1]
+  self.assertAlmostEqual(trade['pnl'],round(trade['gross_pnl']-trade['estimated_costs'],4))
+  self.assertAlmostEqual(m.S['balance'],1000.+trade['pnl'],places=4)
+
+
 if __name__=='__main__':unittest.main()
 
 from unittest.mock import patch
