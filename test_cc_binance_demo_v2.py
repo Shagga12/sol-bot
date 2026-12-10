@@ -293,7 +293,7 @@ class DemoTests(unittest.TestCase):
    try:
     with patch.dict(m.os.environ,{'CC_DEMO_PASSWORD':'test-password','CC_BINANCE_DEMO_ORDERS_ENABLED':''}),patch.object(m,'ledger',store):
      auth='Basic '+b64encode(b'admin:test-password').decode()
-     for symbol in ('ETHUSDT','BNBUSDT'):
+     for symbol in ('BTCUSDT','ETHUSDT','BNBUSDT'):
       conn=HTTPConnection(*server.server_address,timeout=2)
       try:
        conn.request('POST','/control',m.json.dumps({'action':'apply','symbol':symbol,'leverage':3}),
@@ -321,7 +321,7 @@ class DemoTests(unittest.TestCase):
      auth='Basic '+b64encode(b'admin:test-password').decode()
      conn=HTTPConnection(*server.server_address,timeout=2)
      try:
-      conn.request('POST','/control',m.json.dumps({'action':'apply','symbol':'BTCUSDT','leverage':3}),
+      conn.request('POST','/control',m.json.dumps({'action':'apply','symbol':'BSBUSDT','leverage':3}),
                    {'Authorization':auth,'Content-Type':'application/json'})
       response=conn.getresponse();response.read()
       self.assertEqual(response.status,400)
@@ -333,6 +333,8 @@ if __name__=='__main__':unittest.main()
 
 from unittest.mock import patch
 from cc_binance_demo_client import BinanceDemoClient, BinanceDemoError, BASE_URL
+from test_bybit_market_data import BybitMarketDataTests
+from test_bybit_strategy import BybitFuturesStrategyTests
 
 class BinanceDemoClientTests(unittest.TestCase):
  def test_demo_host_is_fixed(self):
