@@ -36,6 +36,20 @@ class BybitBacktestTests(unittest.TestCase):
         self.assertEqual(reason, "trailing_stop")
         self.assertAlmostEqual(exit_price, 101.5)
 
+    def test_long_and_short_stop_and_target_levels(self):
+        long_stop = check_exit({"direction": 1, "entry": 100.0, "peak": 0.0},
+                               {"high": 100.5, "low": 98.9})
+        short_stop = check_exit({"direction": -1, "entry": 100.0, "peak": 0.0},
+                                {"high": 101.1, "low": 99.5})
+        long_target = check_exit({"direction": 1, "entry": 100.0, "peak": 0.0},
+                                 {"high": 104.1, "low": 100.0})
+        short_target = check_exit({"direction": -1, "entry": 100.0, "peak": 0.0},
+                                  {"high": 100.0, "low": 95.9})
+        self.assertEqual((long_stop[0], long_stop[1]), (99.0, "stop_loss"))
+        self.assertEqual((short_stop[0], short_stop[1]), (101.0, "stop_loss"))
+        self.assertEqual((long_target[0], long_target[1]), (104.0, "take_profit"))
+        self.assertEqual((short_target[0], short_target[1]), (96.0, "take_profit"))
+
     def test_leverage_scales_position_notional(self):
         candles = [{"start": i * 300_000, "close_time": (i + 1) * 300_000,
                     "open": 100.0, "high": 100.2, "low": 99.8,
