@@ -71,7 +71,7 @@ def save_state(changes, closed_trade=None, version=None):
 
 
 def open_position(price, direction, leverage, *, source='manual', signal_candle=None):
-    position = dict(entry=price, direction=direction, notional=10*leverage, peak=0., source=source,
+    position = dict(entry=price, direction=direction, margin=10.0, notional=10*leverage, peak=0., source=source,
                      opened_at=time.time())
     next_entry_at = max(S.get('next_entry_at', 0), time.time() + ENTRY_INTERVAL_SECONDS)
     changes = dict(position=position, leverage=leverage, next_entry_at=next_entry_at)
@@ -580,7 +580,7 @@ class Handler(BaseHTTPRequestHandler):
                 if a['action']=='stop': save_state(dict(running=False))
                 elif a['action']=='apply':
                     symbol=a['symbol']; lev=int(a['leverage'])
-                    if symbol not in ('SOLUSDT','BSBUSDT','ETHUSDT','BNBUSDT') or not 1<=lev<=20: raise ValueError()
+                    if symbol not in ('SOLUSDT','BTCUSDT','ETHUSDT','BNBUSDT') or not 1<=lev<=20: raise ValueError()
                     if S['position'] and (symbol!=S['symbol'] or lev!=S['leverage']):
                         return self.reply('Close the open paper position before changing pair or leverage','text/plain',409)
                     previous_symbol=S['symbol']
@@ -590,7 +590,7 @@ class Handler(BaseHTTPRequestHandler):
                         S.pop('last_quote_at', None)
                 elif a['action']=='start':
                     symbol=a['symbol']; lev=int(a['leverage'])
-                    if symbol not in ('SOLUSDT','BSBUSDT','ETHUSDT','BNBUSDT') or not 1<=lev<=20: raise ValueError()
+                    if symbol not in ('SOLUSDT','BTCUSDT','ETHUSDT','BNBUSDT') or not 1<=lev<=20: raise ValueError()
                     if S['position'] and (symbol!=S['symbol'] or lev!=S['leverage']): return self.reply('Wait for open position to close','text/plain',409)
                     previous_symbol = S['symbol']
                     save_state(dict(symbol=symbol, leverage=lev, running=True))
