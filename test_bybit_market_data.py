@@ -15,8 +15,8 @@ class BybitMarketDataTests(unittest.TestCase):
     def test_kline_discards_open_candle_and_sorts_oldest_first(self):
         now = 1_000_000
         rows = [
-            [str(now - 60_000), "1", "3", "1", "2", "10", "20"],
-            [str(now - 120_000), "1", "2", "1", "1.5", "9", "18"],
+            [str(now - 300_000), "1", "3", "1", "2", "10", "20"],
+            [str(now - 600_000), "1", "2", "1", "1.5", "9", "18"],
             [str(now), "2", "4", "2", "3", "11", "22"],
         ]
         with patch.object(m, "_get", return_value={"list": rows}):
