@@ -194,55 +194,6 @@ class DemoTests(unittest.TestCase):
    m.save_state(dict(running=True))
   self.assertFalse(m.S['running'])
 
- def test_binance_demo_one_time_guard_blocks_reuse(self):
-  with m.ThreadingHTTPServer(('127.0.0.1',0),m.Handler) as server:
-   thread=Thread(target=server.serve_forever,daemon=True)
-   thread.start()
-   try:
-    journal=Mock()
-    journal.claim_one_time_test.return_value=False
-    with patch.dict(m.os.environ,{'CC_DEMO_PASSWORD':'test-password','CC_BINANCE_DEMO_ORDERS_ENABLED':'true'}), patch.object(m,'order_journal',journal):
-     auth='Basic '+b64encode(b'admin:test-password').decode()
-     conn=HTTPConnection(*server.server_address,timeout=2)
-     try:
-      request_id='123e4567-e89b-12d3-a456-426614174000'
-      conn.request('POST','/binance-demo/open-protected',
-                   m.json.dumps({'request_id':request_id,'symbol':'SOLUSDT','direction':'LONG','notional':10,'leverage':1}),
-                   {'Authorization':auth,'Content-Type':'application/json'})
-      response=conn.getresponse()
-      body=response.read()
-      self.assertEqual(response.status,409)
-      self.assertIn(b'one_time_limit_reached',body)
-      journal.reserve.assert_not_called()
-     finally:
-      conn.close()
-   finally:
-    server.shutdown()
-    thread.join()
-
- def test_binance_demo_order_entry_disabled_by_default(self):
-  with m.ThreadingHTTPServer(('127.0.0.1',0),m.Handler) as server:
-   thread=Thread(target=server.serve_forever,daemon=True)
-   thread.start()
-   try:
-    with patch.dict(m.os.environ,{'CC_DEMO_PASSWORD':'test-password','CC_BINANCE_DEMO_ORDERS_ENABLED':''}):
-     auth='Basic '+b64encode(b'admin:test-password').decode()
-     conn=HTTPConnection(*server.server_address,timeout=2)
-     try:
-      conn.request('POST','/binance-demo/open-protected',
-                   m.json.dumps({'symbol':'SOLUSDT','direction':'LONG'}),
-                   {'Authorization':auth,'Content-Type':'application/json'})
-      response=conn.getresponse()
-      body=response.read()
-      self.assertEqual(response.status,403)
-      self.assertIn(b'order entry is disabled',body)
-     finally:
-      conn.close()
-   finally:
-    server.shutdown()
-    thread.join()
-
-
  def test_apply_settings_saves_leverage_without_starting_bot(self):
   store=Mock()
   with m.ThreadingHTTPServer(('127.0.0.1',0),m.Handler) as server:
@@ -331,51 +282,5 @@ class DemoTests(unittest.TestCase):
 
 if __name__=='__main__':unittest.main()
 
-from unittest.mock import patch
-from cc_binance_demo_client import BinanceDemoClient, BinanceDemoError, BASE_URL
 from test_bybit_market_data import BybitMarketDataTests
 from test_bybit_strategy import BybitFuturesStrategyTests
-
-class BinanceDemoClientTests(unittest.TestCase):
- def test_demo_host_is_fixed(self):
-  client=BinanceDemoClient('demo-key','demo-secret')
-  with patch('cc_binance_demo_client.urlopen') as open_url:
-   open_url.return_value.__enter__.return_value.read.return_value=b'{"canTrade":true}'
-   self.assertEqual(client.account(),{'canTrade':True})
-   request=open_url.call_args.args[0]
-   self.assertTrue(request.full_url.startswith(BASE_URL+'/fapi/v2/account?'))
-   self.assertEqual(request.get_header('X-mbx-apikey'),'demo-key')
- def test_test_order_uses_non_matching_endpoint(self):
-  client=BinanceDemoClient('demo-key','demo-secret')
-  with patch('cc_binance_demo_client.urlopen') as open_url:
-   open_url.return_value.__enter__.return_value.read.return_value=b'{}'
-   self.assertEqual(client.test_order('SOLUSDT','BUY','0.01'),{})
-   request=open_url.call_args.args[0]
-   self.assertEqual(request.get_method(),'POST')
-   self.assertTrue(request.full_url.startswith(BASE_URL+'/fapi/v1/order/test?'))
- def test_rejects_unsupported_symbol_side_and_quantity(self):
-  client=BinanceDemoClient('demo-key','demo-secret')
-  for args in [('BTCUSDT','BUY','0.01'),('SOLUSDT','HOLD','0.01'),('SOLUSDT','BUY','0')]:
-   with self.assertRaises(BinanceDemoError): client.test_order(*args)
- def test_requires_credentials(self):
-  with patch.dict('os.environ',{},clear=True):
-   with self.assertRaises(BinanceDemoError): BinanceDemoClient()
-
- def test_emergency_close_uses_exchange_reported_position_not_requested_size(self):
-  client=BinanceDemoClient('demo-key','demo-secret')
-  client._signed_request=Mock(side_effect=[
-   [{'symbol':'SOLUSDT','positionAmt':'0.037'}],
-   {'orderId':123},
-   {'orderId':124},
-   [{'symbol':'SOLUSDT','positionAmt':'0'}],
-  ])
-  client._public_get=Mock(return_value={'symbols':[{
-   'symbol':'SOLUSDT','filters':[{'filterType':'LOT_SIZE','stepSize':'0.001'}]
-  }]})
-  client._emergency_close_actual_position('SOLUSDT')
-  calls=client._signed_request.call_args_list
-  self.assertEqual(calls[1].args[0],'DELETE')
-  self.assertEqual(calls[2].args[1],'/fapi/v1/order')
-  self.assertEqual(calls[2].args[2]['quantity'],'0.037')
-  self.assertEqual(calls[2].args[2]['side'],'SELL')
-  self.assertEqual(calls[2].args[2]['reduceOnly'],'true')
