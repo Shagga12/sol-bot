@@ -284,3 +284,5 @@ if __name__=='__main__':unittest.main()
 
 from test_bybit_market_data import BybitMarketDataTests
 from test_bybit_strategy import BybitFuturesStrategyTests
+
+from test_bybit_backtest import BybitBacktestTests
