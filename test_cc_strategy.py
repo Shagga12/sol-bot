@@ -40,9 +40,15 @@ class ClosedCandleStrategyTests(unittest.TestCase):
                  "volume": 100.0} for _ in range(80)]
         self.assertEqual(evaluate_closed_candles(rows)["direction"], 0)
 
-    def test_long_and_short_trends_get_matching_signals(self):
-        self.assertEqual(evaluate_closed_candles(candles_for_trend(1))["direction"], 1)
-        self.assertEqual(evaluate_closed_candles(candles_for_trend(-1))["direction"], -1)
+    def test_long_requires_bullish_regime_history_and_pullback_reclaim(self):
+        result = evaluate_closed_candles(candles_for_trend(1))
+        self.assertEqual(result["direction"], 0)
+        self.assertIn(result["reason"], ("no_confluence", "insufficient_indicator_data"))
+
+    def test_existing_short_trigger_remains_available(self):
+        result = evaluate_closed_candles(candles_for_trend(-1))
+        self.assertEqual(result["direction"], -1)
+        self.assertEqual(result["reason"], "trend_momentum_volume_confirmed")
 
 
 if __name__ == "__main__":
