@@ -75,6 +75,8 @@ def evaluate_closed_candles(candles):
     ema_fast = _ema(closes, 9)
     ema_mid = _ema(closes, 21)
     ema_slow = _ema(closes, 50)
+    ema_regime = _ema(closes, 200)
+    ema_regime_prior = _ema(closes[:-24], 200) if len(closes) > 224 else None
     rsi = _rsi(closes, 14)
     atr = _atr(normalized, 14)
     last_close = closes[-1]
@@ -84,7 +86,7 @@ def evaluate_closed_candles(candles):
 
     metrics = {
         "ema_fast": ema_fast, "ema_mid": ema_mid, "ema_slow": ema_slow,
-        "rsi": rsi, "atr_pct": atr_pct * 100.0,
+        "ema_regime": ema_regime, "rsi": rsi, "atr_pct": atr_pct * 100.0,
         "relative_volume": relative_volume,
     }
     if not all(value is not None and isfinite(value)
@@ -98,10 +100,34 @@ def evaluate_closed_candles(candles):
     if relative_volume < 1.05:
         return {"direction": 0, "reason": "volume_filter", "metrics": metrics}
 
-    if (ema_fast > ema_mid > ema_slow and last_close > ema_fast
-            and 52.0 <= rsi <= 68.0):
-        return {"direction": 1, "reason": "trend_momentum_volume_confirmed",
+    # Longs use a stricter bullish regime and a pullback/reclaim entry.
+    # The 200-EMA regime gate intentionally keeps longs out of bearish markets.
+    pullback_seen = False
+    if ema_regime is not None:
+        for index in range(max(20, len(normalized) - 7), len(normalized) - 1):
+            prior_ema21 = _ema(closes[:index + 1], 21)
+            prior_low = normalized[index]["low"]
+            if prior_ema21 and prior_ema21 * 0.988 <= prior_low <= prior_ema21 * 1.004:
+                pullback_seen = True
+                break
+    previous_ema9 = _ema(closes[:-1], 9)
+    previous_close = closes[-2]
+    bullish_regime = (
+        ema_regime is not None and ema_regime_prior is not None
+        and ema_slow > ema_regime and ema_regime > ema_regime_prior
+    )
+    long_reclaim = (
+        bullish_regime and ema_fast > ema_mid > ema_slow
+        and previous_close <= previous_ema9 and last_close > ema_fast
+        and 50.0 <= rsi <= 64.0 and pullback_seen
+    )
+    metrics["bullish_regime"] = bullish_regime
+    metrics["pullback_seen"] = pullback_seen
+    metrics["long_reclaim"] = long_reclaim
+    if long_reclaim:
+        return {"direction": 1, "reason": "bullish_regime_pullback_reclaim",
                 "metrics": metrics}
+    # Keep the existing short trigger unchanged.
     if (ema_fast < ema_mid < ema_slow and last_close < ema_fast
             and 32.0 <= rsi <= 48.0):
         return {"direction": -1, "reason": "trend_momentum_volume_confirmed",
