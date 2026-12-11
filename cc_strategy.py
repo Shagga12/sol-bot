@@ -89,8 +89,9 @@ def evaluate_closed_candles(candles):
         "ema_regime": ema_regime, "rsi": rsi, "atr_pct": atr_pct * 100.0,
         "relative_volume": relative_volume,
     }
+    required_metrics = (ema_fast, ema_mid, ema_slow, rsi, atr_pct, relative_volume)
     if not all(value is not None and isfinite(value)
-               for value in metrics.values()):
+               for value in required_metrics):
         return {"direction": 0, "reason": "insufficient_indicator_data",
                 "metrics": metrics}
     # Ignore very quiet markets and unusually volatile conditions.
