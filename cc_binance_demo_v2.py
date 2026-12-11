@@ -9,11 +9,12 @@ import base64
 from cc_demo_ledger import PaperLedger, PaperStateConflict
 from bybit_market_data import fetch_ticker_price, fetch_closed_candles as fetch_bybit_closed_candles
 from bybit_strategy import evaluate_bybit_futures_signal
+from bybit_demo_client import BybitDemoClient, BybitDemoAPIError
 
 LOCK=threading.RLock()
 STARTING_BALANCE = 1000.
 DEFAULT_STATE = dict(running=False, symbol='SOLUSDT', leverage=3, position=None, next_entry_at=0, last_signal_candle=0)
-S = dict(DEFAULT_STATE, price=None, balance=STARTING_BALANCE, trades=[], error='', history=[], pnl=None, strategy_required=False, strategy_data_ready=False, strategy_signal=None)
+S = dict(DEFAULT_STATE, price=None, balance=STARTING_BALANCE, trades=[], error='', history=[], pnl=None, strategy_required=False, strategy_data_ready=False, strategy_signal=None, bybit_demo_api_status='not_configured', bybit_demo_api_message='Demo API credentials not configured')
 ENTRY_INTERVAL_SECONDS=900
 LOSS_COOLDOWN_SECONDS = 1800
 MAX_QUOTE_AGE_SECONDS = 45
@@ -231,6 +232,31 @@ def fetch_closed_candles(symbol):
     return fetch_bybit_closed_candles(symbol, interval='5', limit=80)
 
 
+def bybit_demo_api_worker():
+    while True:
+        api_key = os.environ.get('BYBIT_DEMO_API_KEY', '')
+        api_secret = os.environ.get('BYBIT_DEMO_API_SECRET', '')
+        if not api_key or not api_secret:
+            with LOCK:
+                S['bybit_demo_api_status'] = 'not_configured'
+                S['bybit_demo_api_message'] = 'Add BYBIT_DEMO_API_KEY and BYBIT_DEMO_API_SECRET in Render to verify private Demo API access.'
+        else:
+            try:
+                result = BybitDemoClient(api_key, api_secret).connection_check()
+                with LOCK:
+                    S['bybit_demo_api_status'] = 'connected'
+                    S['bybit_demo_api_message'] = 'Private Bybit Demo API authenticated; open linear positions: ' + str(result['position_count'])
+            except BybitDemoAPIError as error:
+                with LOCK:
+                    S['bybit_demo_api_status'] = 'failed'
+                    S['bybit_demo_api_message'] = str(error)
+            except Exception as error:
+                with LOCK:
+                    S['bybit_demo_api_status'] = 'failed'
+                    S['bybit_demo_api_message'] = 'Private Demo API check failed (' + type(error).__name__ + ').'
+        time.sleep(300)
+
+
 def worker():
     while True:
         with LOCK:
@@ -272,11 +298,12 @@ def worker():
                 S['strategy_data_ready'] = False
                 S['error'] = 'Bybit market feed unavailable: ' + type(e).__name__
         time.sleep(15)
-PAGE='''<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{background:#10151d;color:#e9edf4;font:16px system-ui;margin:24px}section{background:#1b2430;padding:20px;border-radius:12px;margin:12px 0}button,select,input{padding:12px;margin:5px;background:#263443;color:white;border:1px solid #526174;border-radius:6px}button{background:#087d55}button.stop{background:#a52e40}button:disabled{opacity:.55}pre{white-space:pre-wrap}canvas{width:100%;height:180px}</style><h1>Capital Connect</h1><p>BYBIT USDT PERPETUAL • PAPER DEMO • NO EXCHANGE ORDERS</p><section><select id="pair"><option>SOLUSDT</option><option>BTCUSDT</option><option>ETHUSDT</option><option>BNBUSDT</option></select><label>Leverage <input id="lev" type="number" min="1" max="20" value="3"></label><button onclick="cmd('apply')">Apply Settings</button><button onclick="cmd('start')">Start</button><button class="stop" onclick="cmd('stop')">Stop</button><p>Apply Settings saves pair and leverage without starting automatic entries. Start enables automatic entries.</p><p>10 USDT margin · 3× default leverage · 1% stop-loss · 4% take-profit</p></section><section><h2 id="bot-status" role="status">Checking bot status…</h2><p id="entry-status"></p><p>Automatic entries pause for 30 minutes after a paper loss.</p><h2 id="price"></h2><canvas id="chart" width="600" height="180"></canvas><p id="bal"></p><p id="pnl"></p><p id="realized-pnl"></p><p>Paper estimates use 0.05% fees and 0.02% slippage per side. Funding is excluded. Bybit market data only; no exchange orders or private API access.</p><p id="err" role="alert"></p></section><section><h3>Position and trade history</h3><p id="position"></p><button id="open-long" onclick="cmd('long')" disabled>Open paper long</button><button id="open-short" class="stop" onclick="cmd('short')" disabled>Open paper short</button><button id="close-position" class="stop" onclick="cmd('close')" disabled>Close paper position</button><p id="manual-settings"></p><h4>Closed paper trades</h4><div id="trades"></div></section><script>
+PAGE='''<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{background:#10151d;color:#e9edf4;font:16px system-ui;margin:24px}section{background:#1b2430;padding:20px;border-radius:12px;margin:12px 0}button,select,input{padding:12px;margin:5px;background:#263443;color:white;border:1px solid #526174;border-radius:6px}button{background:#087d55}button.stop{background:#a52e40}button:disabled{opacity:.55}pre{white-space:pre-wrap}canvas{width:100%;height:180px}</style><h1>Capital Connect</h1><p>BYBIT USDT PERPETUAL • PAPER DEMO • NO EXCHANGE ORDERS</p><section><select id="pair"><option>SOLUSDT</option><option>BTCUSDT</option><option>ETHUSDT</option><option>BNBUSDT</option></select><label>Leverage <input id="lev" type="number" min="1" max="20" value="3"></label><button onclick="cmd('apply')">Apply Settings</button><button onclick="cmd('start')">Start</button><button class="stop" onclick="cmd('stop')">Stop</button><p>Apply Settings saves pair and leverage without starting automatic entries. Start enables automatic entries.</p><p>10 USDT margin · 3× default leverage · 1% stop-loss · 4% take-profit</p></section><section><h2 id="bot-status" role="status">Checking bot status…</h2><p id="entry-status"></p><p id="bybit-api-status">Private Bybit Demo API: not configured</p><p>Automatic entries pause for 30 minutes after a paper loss.</p><h2 id="price"></h2><canvas id="chart" width="600" height="180"></canvas><p id="bal"></p><p id="pnl"></p><p id="realized-pnl"></p><p>Paper estimates use 0.05% fees and 0.02% slippage per side. Funding is excluded. Bybit market data only; no exchange orders or private API access.</p><p id="err" role="alert"></p></section><section><h3>Position and trade history</h3><p id="position"></p><button id="open-long" onclick="cmd('long')" disabled>Open paper long</button><button id="open-short" class="stop" onclick="cmd('short')" disabled>Open paper short</button><button id="close-position" class="stop" onclick="cmd('close')" disabled>Close paper position</button><p id="manual-settings"></p><h4>Closed paper trades</h4><div id="trades"></div></section><script>
 const pair = document.getElementById('pair');
 const leverage = document.getElementById('lev');
 const botStatus = document.getElementById('bot-status');
 const entryStatus = document.getElementById('entry-status');
+const bybitApiStatus = document.getElementById('bybit-api-status');
 const closeButton = document.getElementById('close-position');
 const quote = document.getElementById('price');
 const balance = document.getElementById('bal');
@@ -371,6 +398,7 @@ async function refresh() {
             loadedSettings = true;
         }
         entryStatus.textContent = describeEntry(state.automatic_entry);
+        bybitApiStatus.textContent = 'Private Bybit Demo API: ' + state.bybit_demo_api_status + ' — ' + state.bybit_demo_api_message;
         quote.textContent = state.symbol + ' ' + (state.price ?? 'Waiting for price');
         balance.textContent = 'Demo balance: ' + state.balance.toFixed(2) + ' USDT';
         openPnl.textContent = 'Est. open P&L after fees and slippage: ' + (state.pnl === null ? '—' : state.pnl.toFixed(4) + ' USDT');
@@ -519,5 +547,6 @@ if __name__=='__main__':
         except Exception as error:
             raise SystemExit(f'Paper trade ledger startup failed ({type(error).__name__})') from None
     threading.Thread(target=verify_feeds,daemon=True).start()
+    threading.Thread(target=bybit_demo_api_worker,daemon=True).start()
     threading.Thread(target=worker,daemon=True).start()
     ThreadingHTTPServer(('0.0.0.0',int(os.environ.get('PORT','10000'))),Handler).serve_forever()
