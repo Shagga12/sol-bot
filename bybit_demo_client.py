@@ -85,7 +85,7 @@ class BybitDemoClient:
 
     def set_one_x_leverage(self, symbol):
         try:
-            self._request("POST", "/v5/position/set-leverage", {
+            self._request("POST", "/v5/position/set-leverage", body={
                 "category": "linear", "symbol": symbol,
                 "buyLeverage": "1", "sellLeverage": "1"
             })
@@ -97,7 +97,7 @@ class BybitDemoClient:
     def place_market_order(self, symbol, side, qty, order_link_id, *, reduce_only=False):
         if side not in ("Buy", "Sell"):
             raise BybitDemoAPIError("Invalid order side.")
-        return self._request("POST", "/v5/order/create", {
+        return self._request("POST", "/v5/order/create", body={
             "category": "linear", "symbol": symbol, "side": side,
             "orderType": "Market", "qty": str(qty), "positionIdx": 0,
             "timeInForce": "IOC", "reduceOnly": bool(reduce_only),
