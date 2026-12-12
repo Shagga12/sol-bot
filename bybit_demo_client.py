@@ -67,9 +67,42 @@ class BybitDemoClient:
             raise BybitDemoAPIError("Bybit Demo API rejected the request (retCode %s)." % code, ret_code=code)
         return result.get("result") or {}
 
-    def get_linear_positions(self):
-        result = self._request("GET", "/v5/position/list", {"category": "linear", "settleCoin": "USDT"})
+    def get_linear_positions(self, symbol=None):
+        params = {"category": "linear", "settleCoin": "USDT"}
+        if symbol:
+            params["symbol"] = symbol
+            params.pop("settleCoin", None)
+        result = self._request("GET", "/v5/position/list", params)
         return result.get("list", [])
+
+    def get_instrument(self, symbol):
+        result = self._request("GET", "/v5/market/instruments-info",
+                               {"category": "linear", "symbol": symbol})
+        rows = result.get("list", [])
+        if not rows or rows[0].get("symbol") != symbol:
+            raise BybitDemoAPIError("Bybit Demo did not return instrument rules.")
+        return rows[0]
+
+    def set_one_x_leverage(self, symbol):
+        try:
+            self._request("POST", "/v5/position/set-leverage", {
+                "category": "linear", "symbol": symbol,
+                "buyLeverage": "1", "sellLeverage": "1"
+            })
+        except BybitDemoAPIError as error:
+            # Bybit returns 110043 when leverage is already set to the requested value.
+            if error.ret_code != 110043:
+                raise
+
+    def place_market_order(self, symbol, side, qty, order_link_id, *, reduce_only=False):
+        if side not in ("Buy", "Sell"):
+            raise BybitDemoAPIError("Invalid order side.")
+        return self._request("POST", "/v5/order/create", {
+            "category": "linear", "symbol": symbol, "side": side,
+            "orderType": "Market", "qty": str(qty), "positionIdx": 0,
+            "timeInForce": "IOC", "reduceOnly": bool(reduce_only),
+            "orderLinkId": order_link_id
+        })
 
     def connection_check(self):
         positions = self.get_linear_positions()
