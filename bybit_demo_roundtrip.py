@@ -41,10 +41,12 @@ def run_demo_roundtrip(symbol="SOLUSDT", max_notional=Decimal("15")):
             "A position already exists for this symbol. Close or reconcile it before the test."
         )
 
+    print("BYBIT_DEMO_TEST starting symbol=%s qty=%s estimated_notional_usdt=%s leverage=1x" % (symbol, format(qty, "f"), format(notional, "f")), flush=True)
     client.set_one_x_leverage(symbol)
     link = "ccdemo-" + uuid.uuid4().hex[:20]
     order = client.place_market_order(symbol, "Buy", format(qty, "f"), link)
     order_id = order.get("orderId")
+    print("BYBIT_DEMO_TEST buy_submitted order_id=%s" % (order_id or "missing"), flush=True)
     position = None
     for _ in range(12):
         time.sleep(0.5)
@@ -62,6 +64,7 @@ def run_demo_roundtrip(symbol="SOLUSDT", max_notional=Decimal("15")):
     close_error = None
     try:
         close_link = "ccclose-" + uuid.uuid4().hex[:18]
+        print("BYBIT_DEMO_TEST position_confirmed size=%s; sending reduce-only close" % position["size"], flush=True)
         close_result = client.place_market_order(
             symbol, "Sell", position["size"], close_link, reduce_only=True
         )
@@ -69,6 +72,7 @@ def run_demo_roundtrip(symbol="SOLUSDT", max_notional=Decimal("15")):
             time.sleep(0.5)
             positions = client.get_linear_positions(symbol)
             if not any(Decimal(p.get("size", "0") or "0") != 0 for p in positions):
+                print("BYBIT_DEMO_TEST round_trip_verified position_closed=true", flush=True)
                 return {
                     "success": True, "symbol": symbol, "side": "Buy",
                     "quantity": format(qty, "f"), "estimated_notional_usdt": str(notional),
