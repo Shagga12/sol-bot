@@ -11,6 +11,8 @@ class FakeExchange:
 
     def __call__(self, method, path, params, authenticated):
         self.calls.append((method, path, params, authenticated))
+        if path == "/v5/account/info":
+            return {"marginMode": "ISOLATED_MARGIN"}
         if path == "/v5/market/instruments-info":
             return {"list": [{
                 "status": "Trading",
@@ -52,6 +54,21 @@ class BybitLinearTestnetTests(unittest.TestCase):
             self.client.market_entry_with_protection("SOLUSDT", "Buy", "1", "90", "110")
         with self.assertRaises(FuturesExecutionError):
             self.client.market_entry_with_protection("ETHUSDT", "Long", "1", "2900", "3200")
+
+    def test_does_not_call_legacy_switch_isolated_endpoint(self):
+        self.client.prepare_isolated("ETHUSDT", 2)
+        self.assertFalse(any(c[1] == "/v5/position/switch-isolated" for c in self.fake.calls))
+        self.assertTrue(any(c[1] == "/v5/account/info" for c in self.fake.calls))
+
+    def test_refuses_cross_or_regular_margin_without_changing_account_mode(self):
+        def cross_exchange(method, path, params, authenticated):
+            if path == "/v5/account/info":
+                return {"marginMode": "REGULAR_MARGIN"}
+            return self.fake(method, path, params, authenticated)
+        client = BybitLinearTestnet("test-key", "test-secret", cross_exchange)
+        with self.assertRaises(FuturesExecutionError):
+            client.prepare_isolated("ETHUSDT", 2)
+        self.assertFalse(any(c[1] == "/v5/account/set-margin-mode" for c in self.fake.calls))
 
     def test_rejects_unsafe_leverage(self):
         with self.assertRaises(FuturesExecutionError):
