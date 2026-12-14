@@ -129,11 +129,14 @@ class BybitLinearTestnet:
         lev = _d(leverage)
         if lev < 1 or lev > 5 or lev != lev.to_integral_value():
             raise FuturesExecutionError("Test leverage must be a whole number from 1x to 5x")
-        # Bybit switch-isolated-margin uses tradeMode=1 and leverage values.
-        self._request("POST", "/v5/position/switch-isolated", {
-            "category": CATEGORY, "symbol": symbol, "tradeMode": 1,
-            "buyLeverage": str(lev), "sellLeverage": str(lev),
-        }, True)
+        # In UTA, margin mode is account-wide; the old per-symbol
+        # /v5/position/switch-isolated endpoint is not valid for this flow.
+        # Never change the user's account-wide margin mode automatically.
+        account = self._request("GET", "/v5/account/info", {}, True)
+        if account.get("marginMode") != "ISOLATED_MARGIN":
+            raise FuturesExecutionError(
+                "Bybit account is not in ISOLATED_MARGIN; change it deliberately in Bybit, then rerun"
+            )
         self._request("POST", "/v5/position/set-leverage", {
             "category": CATEGORY, "symbol": symbol,
             "buyLeverage": str(lev), "sellLeverage": str(lev),
@@ -172,7 +175,7 @@ class BybitLinearTestnet:
         return {"symbol": symbol, "side": side, "qty": format(qty, "f"),
                 "order_id": result.get("orderId"), "order_link_id": link_id,
                 "environment": "TESTNET", "protection_requested": True,
-                "exchange_response": "ACCEPTED"}
+                "exchange_response": "ACCEPTED_NOT_FILL_VERIFIED"}
 
     def verify_position_and_protection(self, symbol):
         """Verify open linear position and exchange-attached TP/SL values."""
