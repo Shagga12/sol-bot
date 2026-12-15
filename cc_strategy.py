@@ -95,7 +95,9 @@ def evaluate_closed_candles(candles):
     if not 0.0010 <= atr_pct <= 0.035:
         return {"direction": 0, "reason": "volatility_filter",
                 "metrics": metrics}
-    if relative_volume < 1.05:
+    # Require at least average volume, but avoid rejecting otherwise valid
+    # closed-candle setups solely for missing a 5% volume spike.
+    if relative_volume <= 1.00:
         return {"direction": 0, "reason": "volume_filter", "metrics": metrics}
 
     if (ema_fast > ema_mid > ema_slow and last_close > ema_fast
