@@ -173,20 +173,8 @@ def tick(price):
     s['last_quote_at'] = time.monotonic()
     h=s['history']; h.append(price); del h[:-120]
     if s.get('exchange_position'):
-        try:
-            api = BybitDemoClient(os.environ.get('BYBIT_DEMO_TRADE_API_KEY', ''),
-                                  os.environ.get('BYBIT_DEMO_TRADE_API_SECRET', ''))
-            rows = api.get_linear_positions(s['symbol'])
-            current = next((row for row in rows if float(row.get('size', '0') or '0') != 0), None)
-            if current:
-                s['exchange_position'] = current
-                s['pnl'] = float(current.get('unrealisedPnl', '0') or '0')
-            else:
-                print('BYBIT_AUTO_POSITION_CLOSED symbol=' + s['symbol'], flush=True)
-                s['exchange_position'] = None
-                s['pnl'] = None
-        except Exception as error:
-            s['error'] = 'Bybit Demo position sync failed: ' + type(error).__name__
+        current = s['exchange_position']
+        s['pnl'] = float(current.get('unrealisedPnl', '0') or '0')
         return
     p=s['position']
     if p:
@@ -308,8 +296,31 @@ def worker():
             except Exception as error:
                 candle_error = error
 
+            exchange_position = None
+            if os.environ.get('BYBIT_DEMO_AUTO_TRADING_ENABLED', '').lower() == 'true':
+                api = BybitDemoClient(os.environ.get('BYBIT_DEMO_TRADE_API_KEY', ''),
+                                      os.environ.get('BYBIT_DEMO_TRADE_API_SECRET', ''))
+                rows = api.get_linear_positions(symbol)
+                exchange_position = next(
+                    (row for row in rows if float(row.get('size', '0') or '0') != 0), None)
+
             with LOCK:
                 if S['symbol'] == symbol:
+                    if os.environ.get('BYBIT_DEMO_AUTO_TRADING_ENABLED', '').lower() == 'true':
+                        previous_exchange_position = S.get('exchange_position')
+                        S['exchange_position'] = exchange_position
+                        if exchange_position:
+                            S['pnl'] = float(exchange_position.get('unrealisedPnl', '0') or '0')
+                            print('BYBIT_EXCHANGE_POSITION_RECONCILED ' + json.dumps({
+                                'symbol': symbol, 'side': exchange_position.get('side'),
+                                'size': exchange_position.get('size'),
+                                'avgPrice': exchange_position.get('avgPrice'),
+                                'stopLoss': exchange_position.get('stopLoss'),
+                                'takeProfit': exchange_position.get('takeProfit')
+                            }, sort_keys=True), flush=True)
+                        elif previous_exchange_position:
+                            S['pnl'] = None
+                            print('BYBIT_EXCHANGE_POSITION_CLOSED symbol=' + symbol, flush=True)
                     if signal is not None:
                         S['strategy_signal'] = signal
                         S['strategy_data_ready'] = True
@@ -385,7 +396,7 @@ async function cmd(action) {
 
 function describeEntry(entry) {
     switch (entry.phase) {
-        case 'exchange_position_open': return 'Bybit Demo exchange position open; exchange-side stop-loss and take-profit protection active.';
+        case 'exchange_position_open': return 'Bybit Demo exchange position open; check exchange position details and protective orders.';
         case 'position_open': return 'Paper position open.';
         case 'waiting_for_price': return 'Waiting for a fresh demo price.';
         case 'waiting_for_candles': return 'Waiting for completed 5-minute Bybit linear candles.';
@@ -441,9 +452,14 @@ async function refresh() {
         realizedPnl.textContent = realizedLabel + state.realized_pnl.toFixed(4) + ' USDT';
         openPnl.style.color = state.pnl < 0 ? '#ff6474' : '#43d99b';
         feedError.textContent = [controlError, state.error].filter(Boolean).join(' ');
-        position.textContent = hasPosition
-            ? (state.position.direction === 1 ? 'Long' : 'Short') + ' ' + state.symbol + ' at ' + state.position.entry + describeSource(state.position.source)
-            : 'No open paper position.';
+        position.textContent = state.exchange_position
+            ? 'BYBIT DEMO EXCHANGE: ' + state.exchange_position.side + ' ' + state.symbol
+                + ' · Size ' + state.exchange_position.size + ' · Entry ' + state.exchange_position.avgPrice
+                + ' · SL ' + (state.exchange_position.stopLoss || 'not confirmed')
+                + ' · TP ' + (state.exchange_position.takeProfit || 'not confirmed')
+            : (hasPosition
+                ? (state.position.direction === 1 ? 'Long' : 'Short') + ' ' + state.symbol + ' at ' + state.position.entry + describeSource(state.position.source)
+                : 'No open position.');
         manualSettings.textContent = 'Manual trades use the active settings (' + state.symbol + ', ' + state.leverage + '×).';
         tradeHistory.replaceChildren();
         if (!state.trades.length) tradeHistory.textContent = 'No closed paper trades yet.';
