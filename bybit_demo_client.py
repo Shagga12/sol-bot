@@ -75,6 +75,18 @@ class BybitDemoClient:
         result = self._request("GET", "/v5/position/list", params)
         return result.get("list", [])
 
+    def get_open_orders(self, symbol):
+        result = self._request("GET", "/v5/order/realtime", {
+            "category": "linear", "symbol": symbol
+        })
+        return result.get("list", [])
+
+    def get_order_history(self, symbol, limit=20):
+        result = self._request("GET", "/v5/order/history", {
+            "category": "linear", "symbol": symbol, "limit": str(limit)
+        })
+        return result.get("list", [])
+
     def get_instrument(self, symbol):
         result = self._request("GET", "/v5/market/instruments-info",
                                {"category": "linear", "symbol": symbol})
