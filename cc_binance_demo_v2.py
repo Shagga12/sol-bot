@@ -274,6 +274,8 @@ def bybit_demo_api_worker():
         time.sleep(300)
 
 
+_last_bybit_protection_diag_at = 0
+
 def worker():
     while True:
         with LOCK:
@@ -303,6 +305,39 @@ def worker():
                 rows = api.get_linear_positions(symbol)
                 exchange_position = next(
                     (row for row in rows if float(row.get('size', '0') or '0') != 0), None)
+                if exchange_position:
+                    global _last_bybit_protection_diag_at
+                    now = time.time()
+                    if now - _last_bybit_protection_diag_at >= 60:
+                        open_orders = api.get_open_orders(symbol)
+                        recent_orders = api.get_order_history(symbol, limit=10)
+                        print('BYBIT_DEMO_PROTECTION_DIAGNOSTIC ' + json.dumps({
+                            'symbol': symbol,
+                            'side': exchange_position.get('side'),
+                            'size': exchange_position.get('size'),
+                            'markPrice': exchange_position.get('markPrice'),
+                            'avgPrice': exchange_position.get('avgPrice'),
+                            'stopLoss': exchange_position.get('stopLoss'),
+                            'takeProfit': exchange_position.get('takeProfit'),
+                            'openOrders': [{
+                                'orderId': o.get('orderId'),
+                                'orderStatus': o.get('orderStatus'),
+                                'stopOrderType': o.get('stopOrderType'),
+                                'triggerPrice': o.get('triggerPrice'),
+                                'triggerBy': o.get('triggerBy'),
+                                'reduceOnly': o.get('reduceOnly'),
+                                'closeOnTrigger': o.get('closeOnTrigger')
+                            } for o in open_orders],
+                            'recentOrders': [{
+                                'orderStatus': o.get('orderStatus'),
+                                'stopOrderType': o.get('stopOrderType'),
+                                'triggerPrice': o.get('triggerPrice'),
+                                'rejectReason': o.get('rejectReason'),
+                                'avgPrice': o.get('avgPrice'),
+                                'cumExecQty': o.get('cumExecQty')
+                            } for o in recent_orders[:10]]
+                        }, sort_keys=True), flush=True)
+                        _last_bybit_protection_diag_at = now
 
             with LOCK:
                 if S['symbol'] == symbol:
