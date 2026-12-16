@@ -15,6 +15,10 @@ class DemoTests(unittest.TestCase):
   self.addCleanup(setattr,m,'state_version',None)
   m.S.pop('next_entry_at',None)
   m.S.pop('last_quote_at',None)
+  # Keep unit tests offline: never submit exchange orders during CI, even when Render enables auto trading.
+  self.auto_trading_env = patch.dict('os.environ', {'BYBIT_DEMO_AUTO_TRADING_ENABLED': ''})
+  self.auto_trading_env.start()
+  self.addCleanup(self.auto_trading_env.stop)
   m.S.update(running=False,symbol='SOLUSDT',leverage=3,price=None,position=None,balance=1000.,trades=[],error='',history=[],pnl=0.,strategy_required=False,strategy_data_ready=False,strategy_signal=None,last_signal_candle=0)
  def position(self,d=1):
   m.S['position']=dict(entry=100.,direction=d,notional=30.,peak=0.)
