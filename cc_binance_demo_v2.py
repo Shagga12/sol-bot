@@ -11,10 +11,11 @@ from bybit_market_data import fetch_ticker_price, fetch_closed_candles as fetch_
 from bybit_strategy import evaluate_bybit_futures_signal
 from bybit_demo_client import BybitDemoClient, BybitDemoAPIError
 from bybit_demo_roundtrip import run_demo_roundtrip
+from bybit_demo_auto_executor import execute_strategy_signal
 
 LOCK=threading.RLock()
 STARTING_BALANCE = 1000.
-DEFAULT_STATE = dict(running=False, symbol='SOLUSDT', leverage=3, position=None, next_entry_at=0, last_signal_candle=0)
+DEFAULT_STATE = dict(running=False, symbol='SOLUSDT', leverage=3, position=None, exchange_position=None, next_entry_at=0, last_signal_candle=0)
 S = dict(DEFAULT_STATE, price=None, balance=STARTING_BALANCE, trades=[], error='', history=[], pnl=None, strategy_required=False, strategy_data_ready=False, strategy_signal=None, bybit_demo_api_status='not_configured', bybit_demo_api_message='Demo API credentials not configured', bybit_order_test_status='not_run', bybit_order_test_message='No Bybit Demo order test run yet')
 ENTRY_INTERVAL_SECONDS=900
 LOSS_COOLDOWN_SECONDS = 1800
@@ -86,6 +87,8 @@ def has_fresh_quote():
 
 
 def automatic_entry_status(now):
+    if S.get('exchange_position'):
+        return {'phase': 'exchange_position_open'}
     if S['position']:
         return {'phase': 'position_open'}
     if not S['running']:
@@ -169,6 +172,22 @@ def tick(price):
     s['price']=price
     s['last_quote_at'] = time.monotonic()
     h=s['history']; h.append(price); del h[:-120]
+    if s.get('exchange_position'):
+        try:
+            api = BybitDemoClient(os.environ.get('BYBIT_DEMO_TRADE_API_KEY', ''),
+                                  os.environ.get('BYBIT_DEMO_TRADE_API_SECRET', ''))
+            rows = api.get_linear_positions(s['symbol'])
+            current = next((row for row in rows if float(row.get('size', '0') or '0') != 0), None)
+            if current:
+                s['exchange_position'] = current
+                s['pnl'] = float(current.get('unrealisedPnl', '0') or '0')
+            else:
+                print('BYBIT_AUTO_POSITION_CLOSED symbol=' + s['symbol'], flush=True)
+                s['exchange_position'] = None
+                s['pnl'] = None
+        except Exception as error:
+            s['error'] = 'Bybit Demo position sync failed: ' + type(error).__name__
+        return
     p=s['position']
     if p:
         d=p['direction']; move=d*(price/p['entry']-1)
@@ -203,11 +222,16 @@ def tick(price):
             candle_id = status.get('candle_id')
             if s.get('strategy_required'):
                 if candle_id and candle_id != s.get('last_signal_candle'):
-                    open_position(price, direction, s['leverage'], source='automatic',
-                                  signal_candle=candle_id)
-                    side = 'long' if direction == 1 else 'short'
-                    print(f'Automatic paper entry: {s["symbol"]} {side} at {price} '
-                          f'on completed candle {candle_id}', flush=True)
+                    s['last_signal_candle'] = candle_id
+                    try:
+                        result = execute_strategy_signal(s['symbol'], direction, s['leverage'])
+                        s['exchange_position'] = result
+                        s['error'] = ''
+                        side = 'long' if direction == 1 else 'short'
+                        print('BYBIT_AUTO_ENTRY_VERIFIED ' + json.dumps(result, sort_keys=True), flush=True)
+                    except BybitDemoAPIError as error:
+                        s['error'] = 'Bybit Demo automatic entry blocked/failed: ' + str(error)
+                        print('BYBIT_AUTO_ENTRY_FAILED ' + str(error), flush=True)
             else:
                 if signal_candidate == direction:
                     signal_confirmations += 1
@@ -299,7 +323,7 @@ def worker():
                 S['strategy_data_ready'] = False
                 S['error'] = 'Bybit market feed unavailable: ' + type(e).__name__
         time.sleep(15)
-PAGE='''<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{background:#10151d;color:#e9edf4;font:16px system-ui;margin:24px}section{background:#1b2430;padding:20px;border-radius:12px;margin:12px 0}button,select,input{padding:12px;margin:5px;background:#263443;color:white;border:1px solid #526174;border-radius:6px}button{background:#087d55}button.stop{background:#a52e40}button:disabled{opacity:.55}pre{white-space:pre-wrap}canvas{width:100%;height:180px}</style><h1>Capital Connect</h1><p>BYBIT USDT PERPETUAL • PAPER DEMO • NO EXCHANGE ORDERS</p><section><select id="pair"><option>SOLUSDT</option><option>BTCUSDT</option><option>ETHUSDT</option><option>BNBUSDT</option></select><label>Leverage <input id="lev" type="number" min="1" max="20" value="3"></label><button onclick="cmd('apply')">Apply Settings</button><button onclick="cmd('start')">Start</button><button class="stop" onclick="cmd('stop')">Stop</button><p>Apply Settings saves pair and leverage without starting automatic entries. Start enables automatic entries.</p><p>10 USDT margin · 3× default leverage · 1% stop-loss · 4% take-profit</p></section><section><h2 id="bot-status" role="status">Checking bot status…</h2><p id="entry-status"></p><p id="bybit-api-status">Private Bybit Demo API: not configured</p><p id="bybit-order-test">Bybit Demo order test: not run</p><button id="bybit-demo-test" onclick="cmd('bybit_test')">Run Bybit Demo order test (max $15, 1×)</button><p>Manual test only: submits one small SOLUSDT Demo market buy and immediately sends a reduce-only close. Does not enable automatic exchange trading.</p><p>Automatic entries pause for 30 minutes after a paper loss.</p><h2 id="price"></h2><canvas id="chart" width="600" height="180"></canvas><p id="bal"></p><p id="pnl"></p><p id="realized-pnl"></p><p>Paper estimates use 0.05% fees and 0.02% slippage per side. Funding is excluded. Bybit market data only; no exchange orders or private API access.</p><p id="err" role="alert"></p></section><section><h3>Position and trade history</h3><p id="position"></p><button id="open-long" onclick="cmd('long')" disabled>Open paper long</button><button id="open-short" class="stop" onclick="cmd('short')" disabled>Open paper short</button><button id="close-position" class="stop" onclick="cmd('close')" disabled>Close paper position</button><p id="manual-settings"></p><h4>Closed paper trades</h4><div id="trades"></div></section><script>
+PAGE='''<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{background:#10151d;color:#e9edf4;font:16px system-ui;margin:24px}section{background:#1b2430;padding:20px;border-radius:12px;margin:12px 0}button,select,input{padding:12px;margin:5px;background:#263443;color:white;border:1px solid #526174;border-radius:6px}button{background:#087d55}button.stop{background:#a52e40}button:disabled{opacity:.55}pre{white-space:pre-wrap}canvas{width:100%;height:180px}</style><h1>Capital Connect</h1><p>BYBIT USDT PERPETUAL • BYBIT DEMO AUTO EXECUTION</p><section><select id="pair"><option>SOLUSDT</option><option>BTCUSDT</option><option>ETHUSDT</option><option>BNBUSDT</option></select><label>Leverage <input id="lev" type="number" min="1" max="20" value="3"></label><button onclick="cmd('apply')">Apply Settings</button><button onclick="cmd('start')">Start</button><button class="stop" onclick="cmd('stop')">Stop</button><p>Apply Settings saves pair and leverage without starting automatic entries. Start enables automatic entries.</p><p>10 USDT margin · 3× default leverage · 1% stop-loss · 4% take-profit</p></section><section><h2 id="bot-status" role="status">Checking bot status…</h2><p id="entry-status"></p><p id="bybit-api-status">Private Bybit Demo API: not configured</p><p id="bybit-order-test">Bybit Demo order test: not run</p><button id="bybit-demo-test" onclick="cmd('bybit_test')">Run Bybit Demo order test (max $15, 1×)</button><p>Manual test only: submits one small SOLUSDT Demo market buy and immediately sends a reduce-only close. Does not enable automatic exchange trading.</p><p>Automatic entries pause for 30 minutes after a paper loss.</p><h2 id="price"></h2><canvas id="chart" width="600" height="180"></canvas><p id="bal"></p><p id="pnl"></p><p id="realized-pnl"></p><p>Paper estimates use 0.05% fees and 0.02% slippage per side. Funding is excluded. Bybit market data only; no exchange orders or private API access.</p><p id="err" role="alert"></p></section><section><h3>Position and trade history</h3><p id="position"></p><button id="open-long" onclick="cmd('long')" disabled>Open paper long</button><button id="open-short" class="stop" onclick="cmd('short')" disabled>Open paper short</button><button id="close-position" class="stop" onclick="cmd('close')" disabled>Close paper position</button><p id="manual-settings"></p><h4>Closed paper trades</h4><div id="trades"></div></section><script>
 const pair = document.getElementById('pair');
 const leverage = document.getElementById('lev');
 const botStatus = document.getElementById('bot-status');
@@ -357,6 +381,7 @@ async function cmd(action) {
 
 function describeEntry(entry) {
     switch (entry.phase) {
+        case 'exchange_position_open': return 'Bybit Demo exchange position open; exchange-side stop-loss and take-profit protection active.';
         case 'position_open': return 'Paper position open.';
         case 'waiting_for_price': return 'Waiting for a fresh demo price.';
         case 'waiting_for_candles': return 'Waiting for completed 5-minute Bybit linear candles.';
