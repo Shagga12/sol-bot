@@ -429,9 +429,9 @@ async function refresh() {
         const state = await response.json();
         if (version !== refreshVersion) return;
         botStatus.textContent = state.running ? 'RUNNING' : 'STOPPED';
-        hasPosition = Boolean(state.position);
+        hasPosition = Boolean(state.position || state.exchange_position);
         canOpen = !hasPosition && state.quote_fresh && state.balance >= 10;
-        canClose = hasPosition && state.quote_fresh;
+        canClose = Boolean(state.position) && state.quote_fresh;
         closeButton.disabled = !canClose;
         openButtons.forEach(button => button.disabled = !canOpen);
         if (!loadedSettings) {
@@ -544,7 +544,7 @@ class Handler(BaseHTTPRequestHandler):
                 elif a['action']=='apply':
                     symbol=a['symbol']; lev=int(a['leverage'])
                     if symbol not in ('SOLUSDT','BTCUSDT','ETHUSDT','BNBUSDT') or not 1<=lev<=20: raise ValueError()
-                    if S['position'] and (symbol!=S['symbol'] or lev!=S['leverage']):
+                    if (S['position'] or S.get('exchange_position')) and (symbol!=S['symbol'] or lev!=S['leverage']):
                         return self.reply('Close the open paper position before changing pair or leverage','text/plain',409)
                     previous_symbol=S['symbol']
                     save_state(dict(symbol=symbol, leverage=lev, running=False))
@@ -554,15 +554,15 @@ class Handler(BaseHTTPRequestHandler):
                 elif a['action']=='start':
                     symbol=a['symbol']; lev=int(a['leverage'])
                     if symbol not in ('SOLUSDT','BTCUSDT','ETHUSDT','BNBUSDT') or not 1<=lev<=20: raise ValueError()
-                    if S['position'] and (symbol!=S['symbol'] or lev!=S['leverage']): return self.reply('Wait for open position to close','text/plain',409)
+                    if (S['position'] or S.get('exchange_position')) and (symbol!=S['symbol'] or lev!=S['leverage']): return self.reply('Wait for open position to close','text/plain',409)
                     previous_symbol = S['symbol']
                     save_state(dict(symbol=symbol, leverage=lev, running=True))
                     if symbol!=previous_symbol:
                         S['history']=[];S['price']=None
                         S.pop('last_quote_at', None)
                 elif a['action'] in ('long', 'short'):
-                    if S['position']:
-                        return self.reply('Close the existing paper position first', 'text/plain', 409)
+                    if S['position'] or S.get('exchange_position'):
+                        return self.reply('An exchange or paper position is already open; manual entry blocked', 'text/plain', 409)
                     if not has_fresh_quote():
                         return self.reply('Waiting for a fresh demo price', 'text/plain', 409)
                     if S['balance'] < 10:
