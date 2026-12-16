@@ -104,6 +104,38 @@ class BybitDemoClient:
             "orderLinkId": order_link_id
         })
 
+    def set_trading_stop(self, symbol, take_profit, stop_loss):
+        return self._request("POST", "/v5/position/trading-stop", body={
+            "category": "linear", "symbol": symbol, "tpslMode": "Full",
+            "positionIdx": 0, "takeProfit": str(take_profit),
+            "stopLoss": str(stop_loss), "tpOrderType": "Market",
+            "slOrderType": "Market", "tpTriggerBy": "MarkPrice",
+            "slTriggerBy": "MarkPrice"
+        })
+
+    def get_tickers(self, symbol):
+        result = self._request("GET", "/v5/market/tickers",
+                               {"category": "linear", "symbol": symbol})
+        rows = result.get("list", [])
+        if not rows or rows[0].get("symbol") != symbol:
+            raise BybitDemoAPIError("Bybit Demo did not return ticker data.")
+        return rows[0]
+
+    def set_leverage(self, symbol, leverage):
+        value = str(leverage)
+        try:
+            self._request("POST", "/v5/position/set-leverage", body={
+                "category": "linear", "symbol": symbol,
+                "buyLeverage": value, "sellLeverage": value
+            })
+        except BybitDemoAPIError as error:
+            if error.ret_code != 110043:
+                raise
+
+    def close_position_reduce_only(self, symbol, side, qty, order_link_id):
+        return self.place_market_order(symbol, side, qty, order_link_id,
+                                       reduce_only=True)
+
     def connection_check(self):
         positions = self.get_linear_positions()
         return {"connected": True, "position_count": len(positions)}
