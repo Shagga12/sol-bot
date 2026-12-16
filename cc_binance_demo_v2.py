@@ -223,15 +223,19 @@ def tick(price):
             if s.get('strategy_required'):
                 if candle_id and candle_id != s.get('last_signal_candle'):
                     s['last_signal_candle'] = candle_id
-                    try:
-                        result = execute_strategy_signal(s['symbol'], direction, s['leverage'])
-                        s['exchange_position'] = result
-                        s['error'] = ''
-                        side = 'long' if direction == 1 else 'short'
-                        print('BYBIT_AUTO_ENTRY_VERIFIED ' + json.dumps(result, sort_keys=True), flush=True)
-                    except BybitDemoAPIError as error:
-                        s['error'] = 'Bybit Demo automatic entry blocked/failed: ' + str(error)
-                        print('BYBIT_AUTO_ENTRY_FAILED ' + str(error), flush=True)
+                    if os.environ.get('BYBIT_DEMO_AUTO_TRADING_ENABLED', '').lower() != 'true':
+                        open_position(price, direction, s['leverage'], source='automatic',
+                                      signal_candle=candle_id)
+                        print('Automatic paper entry: ' + s['symbol'] + ' direction=' + str(direction), flush=True)
+                    else:
+                        try:
+                            result = execute_strategy_signal(s['symbol'], direction, s['leverage'])
+                            s['exchange_position'] = result
+                            s['error'] = ''
+                            print('BYBIT_AUTO_ENTRY_VERIFIED ' + json.dumps(result, sort_keys=True), flush=True)
+                        except BybitDemoAPIError as error:
+                            s['error'] = 'Bybit Demo automatic entry blocked/failed: ' + str(error)
+                            print('BYBIT_AUTO_ENTRY_FAILED ' + str(error), flush=True)
             else:
                 if signal_candidate == direction:
                     signal_confirmations += 1
